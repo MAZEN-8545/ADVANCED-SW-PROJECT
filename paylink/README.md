@@ -1,0 +1,33 @@
+# PayLink
+
+Bill-payment and wallet backend (Python 3.12, FastAPI, PostgreSQL). Year-work project.
+Team: Elsawy, Mazen, Mothtar, Yasser.
+
+## Run it (target: two commands)
+
+```
+git clone <repo-url> && cd paylink
+docker compose up --build
+```
+
+Then open http://localhost:8000/health and http://localhost:8000/docs.
+(The application skeleton is Mazen's Phase 1 task; until it is merged these commands will not start anything yet.)
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `app/<module>/` | One package per module (accounts_wallet, biller_catalog, payment_processing, biller_integration, fees_commissions, notifications, fraud_checks, reconciliation) |
+| `app/shared/` | Shared kernel: config, money helpers, DB session, event bus, audit |
+| `mock_billers/` | ElectroCo, AquaCo, TopUpNet (and optional NetCo) mock servers |
+| `migrations/` | Alembic migrations |
+| `config/` | Default business rules |
+| `tests/unit`, `tests/integration`, `tests/hard_cases` | Test suites (one hard-case test per brief section 2.7 case) |
+| `docs/` | requirements, design diagrams, ADRs, prompt log |
+
+## Team rules
+
+- `main` is protected: pull request, one approval from the listed reviewer, green CI. Nobody merges their own PR.
+- Branches: `feat/<module>-<name>`, `test/...`, `docs/...`.
+- Commits name the AI tool if it wrote more than half of the change, e.g. `feat(fees): tiered strategy [AI: Claude]`.
+- Money is always `Decimal`, never `float`. Business rules live in configuration.

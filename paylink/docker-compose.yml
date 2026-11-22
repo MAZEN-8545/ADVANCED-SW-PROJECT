@@ -1,0 +1,9 @@
+# PLACEHOLDER (owner: Mazen): app + PostgreSQL (+ mock billers in Phase 2).
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: paylink
+      POSTGRES_PASSWORD: paylink_dev_only
+      POSTGRES_DB: paylink
+    ports: ["5432:5432"]

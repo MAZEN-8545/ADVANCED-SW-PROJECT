@@ -1,0 +1,32 @@
+# Default business rules (brief section 2.6). Code reads these; it never hard-codes them.
+# Phase 2: move to database-backed configuration so admins can edit without redeploying (FR-24).
+timezone: Africa/Cairo
+currency: EGP
+limits:
+  daily_payment_limit: { basic: "5000.00", verified: "30000.00" }
+  single_payment: { min: "5.00", max: "10000.00" }
+fees:
+  electricity: { type: fixed, amount: "2.50" }
+  water: { type: fixed, amount: "2.50" }
+  mobile_topup: { type: percentage, rate: "0.015", minimum: "1.00", rounding: ROUND_HALF_UP }
+  internet:
+    type: tiered
+    tiers:
+      - { up_to: "200.00", fee: "2.00" }
+      - { above: "200.00", fee: "4.00" }
+promotion:
+  biller: null          # one chosen biller, e.g. electroco
+  start_date: null      # inclusive, Cairo time
+  end_date: null        # inclusive
+commission:
+  agent_share_of_fee: "0.40"
+fraud:
+  velocity: { max_payments: 5, window_seconds: 60, block_minutes: 10 }
+billers:
+  live_timeout_seconds: 10
+  async_timeout_minutes: 30
+  unknown_retry_minutes: [1, 5, 15]
+notifications:
+  max_retries: 3
+inquiry_validity_minutes: 10
+idempotency_key_ttl_hours: 24

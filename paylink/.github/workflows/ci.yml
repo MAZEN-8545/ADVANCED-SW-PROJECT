@@ -1,0 +1,9 @@
+# PLACEHOLDER (owner: Mazen): build, lint (ruff), test (pytest --cov) on every push.
+name: ci
+on: [push, pull_request]
+jobs:
+  placeholder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "Replace with build, ruff, pytest --cov-fail-under=70"
