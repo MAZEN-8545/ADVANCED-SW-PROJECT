@@ -36,11 +36,13 @@ rectangle "PayLink" {
     usecase "Inquire Bill\n(FR-8)" as UC_Inquire <<Must>>
     usecase "Pay Bill\n(FR-9)" as UC_Pay <<Must>>
     usecase "Handle Biller Callback\n(FR-14)" as UC_Callback <<Must>>
+    usecase "Send Notification\n(FR-22, FR-23)" as UC_Notify <<Must>>
     usecase "Request Refund of\nCompleted Payment\n(FR-27)" as UC_ReqRefund <<Could>>
   }
 
   package "Administration and Support" {
     usecase "Manage Billers\nand Services\n(FR-6)" as UC_Manage <<Must>>
+    usecase "Create Agent Account\n(FR-1)" as UC_AgentAcct <<Should>>
     usecase "Configure Fees\nand Limits\n(FR-24)" as UC_Config <<Should>>
     usecase "View Daily Totals\n(FR-28)" as UC_Totals <<Could>>
     usecase "Search Payment and\nView History\n(FR-20)" as UC_Search <<Must>>
@@ -68,11 +70,13 @@ Customer -- UC_Pay
 Customer -- UC_ReqRefund
 
 ' Agent interactions
+Agent -- UC_Balance
 Agent -- UC_TopUp
 Agent -- UC_Inquire
 Agent -- UC_Pay
 
 ' Admin interactions
+Admin -- UC_AgentAcct
 Admin -- UC_Manage
 Admin -- UC_Config
 Admin -- UC_Totals
@@ -96,10 +100,19 @@ UC_Pay .[#1565C0,dashed]> UC_Inquire : <<include>>
 ' Ledger entries are created for money movements
 UC_TopUp .[#1565C0,dashed]> UC_Ledger : <<include>>
 UC_Pay .[#1565C0,dashed]> UC_Ledger : <<include>>
+UC_Callback .[#1565C0,dashed]> UC_Ledger : <<include>>
+UC_Approve .[#1565C0,dashed]> UC_Ledger : <<include>>
+
+' Notifications are sent when a payment completes or fails
+UC_Pay .[#1565C0,dashed]> UC_Notify : <<include>>
+UC_Callback .[#1565C0,dashed]> UC_Notify : <<include>>
 
 ' Audit logging for money movements and administrative actions
 UC_TopUp .[#1565C0,dashed]> UC_Audit : <<include>>
 UC_Pay .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Callback .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Upgrade .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_AgentAcct .[#1565C0,dashed]> UC_Audit : <<include>>
 UC_Manage .[#1565C0,dashed]> UC_Audit : <<include>>
 UC_Config .[#1565C0,dashed]> UC_Audit : <<include>>
 UC_Block .[#1565C0,dashed]> UC_Audit : <<include>>
@@ -109,8 +122,10 @@ UC_Approve .[#1565C0,dashed]> UC_Audit : <<include>>
 note bottom of UC_Pay
   Detailed payment behavior is covered
   in the Pay Bill Detailed Use Case Diagram.
-  Includes idempotency, fraud checks, holds,
-  biller communication and notifications.
+  Includes idempotency, fraud checks, holds
+  and biller communication. Notifications
+  (SMS and push, with retry) are sent via
+  Send Notification.
 end note
 
 note bottom of UC_Ledger
