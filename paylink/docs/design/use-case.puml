@@ -1,0 +1,143 @@
+@startuml PayLink_UseCase_Overview
+
+left to right direction
+skinparam shadowing false
+skinparam packageStyle rectangle
+skinparam ArrowFontSize 11
+
+skinparam usecase {
+  BackgroundColor<<Must>> #D5E8D4
+  BackgroundColor<<Should>> #FFF2CC
+  BackgroundColor<<Could>> #DAE8FC
+  BackgroundColor<<Optional>> #F8CECC
+}
+
+hide stereotype
+
+actor Customer
+actor Agent
+actor Admin
+actor "Support\nEmployee" as Support
+actor "External Biller\nSystems" as Biller
+
+rectangle "PayLink" {
+
+  package "Accounts and Wallet" {
+    usecase "Register Account\n(FR-1)" as UC_Register <<Must>>
+    usecase "Upgrade Verification Level\n(FR-2)" as UC_Upgrade <<Should>>
+    usecase "View Wallet Balance\n(FR-3)" as UC_Balance <<Must>>
+    usecase "View Transaction History\n(FR-3)" as UC_History <<Must>>
+    usecase "Top Up Wallet\n(FR-4)" as UC_TopUp <<Must>>
+    usecase "Record Ledger Entry\n(FR-5)" as UC_Ledger <<Must>>
+  }
+
+  package "Billers and Payments" {
+    usecase "View Billers and\nRequired Fields\n(FR-7)" as UC_ViewBillers <<Must>>
+    usecase "Inquire Bill\n(FR-8)" as UC_Inquire <<Must>>
+    usecase "Pay Bill\n(FR-9)" as UC_Pay <<Must>>
+    usecase "Handle Biller Callback\n(FR-14)" as UC_Callback <<Must>>
+    usecase "Request Refund of\nCompleted Payment\n(FR-27)" as UC_ReqRefund <<Could>>
+  }
+
+  package "Administration and Support" {
+    usecase "Manage Billers\nand Services\n(FR-6)" as UC_Manage <<Must>>
+    usecase "Configure Fees\nand Limits\n(FR-24)" as UC_Config <<Should>>
+    usecase "View Daily Totals\n(FR-28)" as UC_Totals <<Could>>
+    usecase "Search Payment and\nView History\n(FR-20)" as UC_Search <<Must>>
+    usecase "Block or Unblock Account\n(FR-21)" as UC_Block <<Should>>
+    usecase "Approve Refund Request\n(FR-27)" as UC_Approve <<Could>>
+    usecase "Record Audit Log\n(FR-25)" as UC_Audit <<Must>>
+  }
+
+  package "Reconciliation and Batch" {
+    usecase "Generate Reconciliation\nReport\n(FR-26)" as UC_Recon <<Should>>
+    usecase "Review Reconciliation\nDifferences\n(FR-26)" as UC_Review <<Should>>
+    usecase "Exchange NetCo\nBatch Files\n(FR-15, optional)" as UC_NetCo <<Optional>>
+  }
+}
+
+' Customer interactions
+Customer -- UC_Register
+Customer -- UC_Upgrade
+Customer -- UC_Balance
+Customer -- UC_History
+Customer -- UC_TopUp
+Customer -- UC_ViewBillers
+Customer -- UC_Inquire
+Customer -- UC_Pay
+Customer -- UC_ReqRefund
+
+' Agent interactions
+Agent -- UC_TopUp
+Agent -- UC_Inquire
+Agent -- UC_Pay
+
+' Admin interactions
+Admin -- UC_Manage
+Admin -- UC_Config
+Admin -- UC_Totals
+
+' Support interactions
+Support -- UC_Search
+Support -- UC_Block
+Support -- UC_Approve
+Support -- UC_Review
+
+' External biller interactions
+Biller -- UC_Inquire
+Biller -- UC_Pay
+Biller -- UC_Callback
+Biller -- UC_Recon
+Biller -- UC_NetCo
+
+' Important relationships
+UC_Pay .[#1565C0,dashed]> UC_Inquire : <<include>>
+
+' Ledger entries are created for money movements
+UC_TopUp .[#1565C0,dashed]> UC_Ledger : <<include>>
+UC_Pay .[#1565C0,dashed]> UC_Ledger : <<include>>
+
+' Audit logging for money movements and administrative actions
+UC_TopUp .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Pay .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Manage .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Config .[#1565C0,dashed]> UC_Audit : <<include>>
+UC_Block .[#1565C0,dashed]> UC_Audit : <<include>>
+
+UC_Approve .[#1565C0,dashed]> UC_Audit : <<include>>
+
+note bottom of UC_Pay
+  Detailed payment behavior is covered
+  in the Pay Bill Detailed Use Case Diagram.
+  Includes idempotency, fraud checks, holds,
+  biller communication and notifications.
+end note
+
+note bottom of UC_Ledger
+  Every wallet balance change must have
+  a corresponding ledger entry.
+  Balances are computed from ledger entries.
+end note
+
+note bottom of UC_Recon
+  Settlement files are compared with
+  PayLink payment records.
+  Differences are reported for review.
+end note
+
+note right of Biller
+  ElectroCo: REST/JSON
+  AquaCo: SOAP-style XML
+  TopUpNet: REST, asynchronous callbacks
+  NetCo: Batch CSV (optional)
+end note
+
+legend bottom right
+  |= Colour |= Priority in brief |
+  |<#D5E8D4>| Must |
+  |<#FFF2CC>| Should |
+  |<#DAE8FC>| Could |
+  |<#F8CECC>| Optional |
+endlegend
+
+@enduml

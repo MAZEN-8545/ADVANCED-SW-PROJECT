@@ -6,7 +6,7 @@ title: "PayLink - Phase 1 Requirements Pack"
 
 | | |
 | --- | --- |
-| **Team** | Elsawy, Mazen, Mothtar, Yasser |
+| **Team** | Elsawy, Mazen, Mokhtar, Yasser |
 | **Prepared by** | Elsawy (Requirements & Product Lead, Phase 1) |
 | **Version / date** | 0.1 draft for team review, 22 November 2026 |
 | **Phase** | Phase 1 (due Wednesday 25 November 2026) |
@@ -335,17 +335,17 @@ Questions the AI raised when asked "what is unclear in this brief?", plus ones t
 | # | Ambiguity / question | Decision | Impact | Confirm |
 | --- | --- | --- | --- | --- |
 | A1 | Can a bill be partially paid? | **No.** Amount must equal the biller's bill amount (AquaCo already rejects overpayment; underpayment is refused by us). Mobile top-up uses a customer-chosen amount | Payment Processing, Catalog | Yasser |
-| A2 | Is the daily limit counted on `Completed` only, or including held payments? | Counts **committed amount**: `FundsHeld`, `SentToBiller`, `Unknown` and `Completed`. Released when `Failed`, `Refunded` or `Rejected` | Fraud Checks | Mothtar |
+| A2 | Is the daily limit counted on `Completed` only, or including held payments? | Counts **committed amount**: `FundsHeld`, `SentToBiller`, `Unknown` and `Completed`. Released when `Failed`, `Refunded` or `Rejected` | Fraud Checks | Mokhtar |
 | A3 | Do limits apply to the bill amount or the total with fee? | **Bill amount only**, fee excluded (min 5, max 10,000, daily 5,000 / 30,000) | Fraud Checks, Fees | Mazen |
-| A4 | What is a "day" for the daily limit? | Calendar day in **Africa/Cairo** time, resetting at midnight | Fraud Checks | Mothtar |
-| A5 | What if the daily limit is hit while a payment is in progress? | The limit check and the hold happen in **one DB transaction** with a wallet row lock, so two parallel payments cannot both pass | Wallet, Fraud | Mothtar |
+| A4 | What is a "day" for the daily limit? | Calendar day in **Africa/Cairo** time, resetting at midnight | Fraud Checks | Mokhtar |
+| A5 | What if the daily limit is hit while a payment is in progress? | The limit check and the hold happen in **one DB transaction** with a wallet row lock, so two parallel payments cannot both pass | Wallet, Fraud | Mokhtar |
 | A6 | Is the fee returned when a payment fails? | **Yes.** The held total (amount + fee) is released in full. Fee income is recorded only when the payment is `Completed` | Fees, Wallet | Mazen |
 | A7 | Does the agent commission use the promotion fee (0)? | **Yes.** Commission is 40% of the fee actually charged, so it is 0 during a promotion | Fees | Mazen |
-| A8 | What happens to holds if the app crashes? | Holds are persisted. On restart, `FundsHeld` payments are resumed (sent to the biller with the **same reference**) and `SentToBiller` payments past the timeout become `Unknown`. No hold is deleted by recovery | Payment Processing | Mothtar |
+| A8 | What happens to holds if the app crashes? | Holds are persisted. On restart, `FundsHeld` payments are resumed (sent to the biller with the **same reference**) and `SentToBiller` payments past the timeout become `Unknown`. No hold is deleted by recovery | Payment Processing | Mokhtar |
 | A9 | Idempotency key scope and lifetime? | Unique per customer and endpoint, kept for at least **24 h**. Same key with a different payload returns a conflict. A repeat while the first call is still in progress returns the current state | Payment Processing | Yasser |
 | A10 | How are repeated biller calls kept safe? | The unique payment reference (UUID) is sent to the biller on every attempt and re-query | Biller Integration | Yasser |
-| A11 | Velocity rule: count attempts or accepted payments? | Counts **payment attempts** (including rejected ones, excluding idempotent replays) in a sliding 60 s window. The 6th attempt is rejected and the account is blocked for 10 min. Reason differs from a support block | Fraud Checks | Mothtar |
-| A12 | How does agent cash top-up work? | Agent wallet is **debited**, customer wallet **credited** (the agent keeps the physical cash). No fee in v1 | Wallet | Mothtar |
+| A11 | Velocity rule: count attempts or accepted payments? | Counts **payment attempts** (including rejected ones, excluding idempotent replays) in a sliding 60 s window. The 6th attempt is rejected and the account is blocked for 10 min. Reason differs from a support block | Fraud Checks | Mokhtar |
+| A12 | How does agent cash top-up work? | Agent wallet is **debited**, customer wallet **credited** (the agent keeps the physical cash). No fee in v1 | Wallet | Mokhtar |
 | A13 | When an agent pays a bill for a customer, whose wallet is charged? | The **agent's wallet** (the customer pays cash at the shop). Limits are tracked per paying wallet, and agent wallets use the verified limits. *This is the most impactful assumption: confirm with the TA if possible.* | Payments, Fraud, Fees | Elsawy / TA |
 | A14 | What does "verification" involve? | Simulated. Support or admin sets the level. No real ID is stored | Wallet | Yasser |
 | A15 | Which states trigger notifications? | `Completed` and `Failed` (brief). Also a "being processed" message when a payment becomes `Unknown` (hard case 2) | Notifications | Mazen |
@@ -357,12 +357,12 @@ Questions the AI raised when asked "what is unclear in this brief?", plus ones t
 | A21 | Are promotion dates inclusive? | **Both inclusive**, evaluated in Cairo time, for exactly one chosen biller at a time | Fees | Mazen |
 | A22 | How is refunding a completed payment (FR-27) modelled, given `Refunded` is only reachable from `Failed`? | A separate **refund record** with compensating ledger entries. The payment stays `Completed` (final). Agent commission is reversed. Default is a full refund including the fee | Payment, Wallet | Elsawy |
 | A23 | Reconciliation: what is matched and what is auto-fixed? | Match on biller reference and amount. Listed-but-`Failed` and `Completed`-but-not-listed are **flagged only**. Listed-and-`Unknown` completes the payment | Reconciliation | Yasser |
-| A24 | Can a blocked customer still log in? | Yes, to view balance and history. Payments and top-ups are rejected. Payments already in flight continue | Fraud, Wallet | Mothtar |
-| A25 | What if a biller is disabled while payments are in flight? | In-flight payments finish normally. New ones are rejected | Catalog | Mothtar |
+| A24 | Can a blocked customer still log in? | Yes, to view balance and history. Payments and top-ups are rejected. Payments already in flight continue | Fraud, Wallet | Mokhtar |
+| A25 | What if a biller is disabled while payments are in flight? | In-flight payments finish normally. New ones are rejected | Catalog | Mokhtar |
 | A26 | How long is a bill inquiry valid? | The pay request must reference an inquiry made within a configurable window (default **10 min**) and the amount is re-checked | Payment Processing | Elsawy |
 | A27 | How are users authenticated? | Simple token auth with roles (customer, agent, admin, support). No OTP or real KYC | All | Mazen |
-| A28 | What does the audit "why" contain? | A reason code plus free text, for example `PAYMENT_COMPLETED` or `ADMIN_LIMIT_CHANGED` | Audit | Mothtar |
-| A29 | Is a maximum wallet balance required? | Not in the brief. **No maximum** in v1 | Wallet | Mothtar |
+| A28 | What does the audit "why" contain? | A reason code plus free text, for example `PAYMENT_COMPLETED` or `ADMIN_LIMIT_CHANGED` | Audit | Mokhtar |
+| A29 | Is a maximum wallet balance required? | Not in the brief. **No maximum** in v1 | Wallet | Mokhtar |
 
 ## 9. Assumptions and open items
 
@@ -380,5 +380,5 @@ Questions the AI raised when asked "what is unclear in this brief?", plus ones t
 - [x] Priorities (Must / Should / Could)
 - [x] Ambiguities and decisions (29)
 - [ ] Teammates confirm decisions A1 to A29
-- [ ] Use-case diagram source reviewed with Mothtar (`docs/design/use-case.mmd`)
+- [ ] Use-case diagram source reviewed with Mokhtar (`docs/design/use-case.mmd`)
 - [ ] Final PDF assembled with the design pack and prompt log, then submitted

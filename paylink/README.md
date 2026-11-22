@@ -1,7 +1,7 @@
 # PayLink
 
 Bill-payment and wallet backend (Python 3.12, FastAPI, PostgreSQL). Year-work project.
-Team: Elsawy, Mazen, Mothtar, Yasser.
+Team: Elsawy, Mazen, Mokhtar, Yasser.
 
 ## Run it (target: two commands)
 
