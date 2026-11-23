@@ -1,4 +1,4 @@
-# PLACEHOLDER (owner: Mazen): app + PostgreSQL (+ mock billers in Phase 2).
+# PayLink local stack: API + PostgreSQL. Mock billers are added in Phase 2.
 services:
   db:
     image: postgres:16
@@ -7,3 +7,22 @@ services:
       POSTGRES_PASSWORD: paylink_dev_only
       POSTGRES_DB: paylink
     ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paylink -d paylink"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://paylink:paylink_dev_only@db:5432/paylink
+    ports: ["8000:8000"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
