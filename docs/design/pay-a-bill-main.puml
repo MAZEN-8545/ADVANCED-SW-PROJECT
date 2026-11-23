@@ -1,0 +1,223 @@
+@startuml PayABill_Part1_MainFlow
+title PayLink - Pay a Bill (Part 1: quote, validation, hold, biller call)
+
+skinparam shadowing false
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam ParticipantPadding 14
+skinparam BoxPadding 10
+autonumber
+
+actor Customer
+participant "PayLink API" as API <<boundary>> #E8F5E9
+participant "BillerCatalog" as Catalog <<service>> #E8F0FE
+participant "PaymentService" as PS <<service>> #E8F0FE
+participant "FeeService" as Fees <<service>> #E8F0FE
+participant "FraudChecks" as Fraud <<service>> #E8F0FE
+participant "Payment" as Pay <<domain>> #FFF8E1
+participant "Wallet" as Wallet <<domain>> #FFF8E1
+participant "BillerAdapter" as Adapter <<service>> #E8F0FE
+participant "Biller System" as Biller <<external>> #EEEEEE
+participant "NotificationService" as Notif <<service>> #E8F0FE
+
+== 1. Bill inquiry and quote ==
+Customer -> API : select biller and service,\nenter required fields\n(logged-in session)
+API -> Catalog : getPayableService(serviceId, inputValues)
+note right of Catalog
+  BillerService.isPayable() = biller.active AND service.active
+  RequiredField validation (e.g. meterNumber, phoneNumber)
+end note
+Catalog --> API : BillerService / validation result
+
+break service not payable or required field invalid
+    API --> Customer : validation error
+end
+
+API -> PS : requestQuote(account, serviceId, inputValues)
+PS -> Adapter : inquire(service, inputValues)
+Adapter -> Biller : bill inquiry
+Biller --> Adapter : bill amount / inquiry result
+Adapter --> PS : BillInquiry(inquiryReference, billAmount)
+
+break inquiry failed (unknown bill, biller error)
+    PS --> API : inquiry error
+    API --> Customer : error message
+end
+
+PS -> Fees : calculateFee(service, billAmount)
+note right of Fees
+  FeeRule values come from configuration
+  (fixed / percentage / tiered / promotional).
+  Exact Decimal arithmetic only.
+end note
+Fees --> PS : Fee
+PS --> API : quote(billAmount, fee, totalAmount = billAmount + fee)
+API --> Customer : show bill amount, fee and total
+
+== 2. Confirmation and idempotency ==
+Customer -> API : confirm payment\n(inquiryReference, Idempotency-Key)
+API -> PS : pay(account, inquiryReference, idempotencyKey)
+PS -> PS : find IdempotencyRecord(key, account)
+
+note right of PS
+  Unique per (key, account): a concurrent duplicate
+  hits the same constraint and takes the same path.
+end note
+
+break key already processed
+    alt same request fingerprint
+        PS --> API : original Payment result\n(no new payment, no new charge)
+    else different fingerprint
+        PS --> API : conflict error
+    end
+    API --> Customer : stored result / error
+end
+
+note over PS, Pay
+  One database transaction:
+  1. Create IdempotencyRecord.
+  2. Create Payment.
+  Both operations commit together or roll back together.
+
+  The unique (key, account) constraint handles concurrent requests.
+  On conflict, retrieve the existing record and return its Payment.
+end note
+
+PS -> PS : store IdempotencyRecord(key, fingerprint)
+create Pay
+PS -> Pay : <<create>> reference, amount, fee\nstatus = INITIATED
+
+== 3. Validation and holding funds ==
+PS -> Fraud : check(account, payment)
+note right of Fraud
+  Chain of Responsibility:
+  1. account not blocked
+  2. single-payment min / max (PaymentLimitConfig)
+  3. daily limit (VerificationLevel, computed from payments)
+  4. velocity: more than 5 payments in 60 s
+     blocks the account for 10 min (VelocityRule)
+end note
+Fraud --> PS : passed / failed(reason)
+
+break a check failed
+    PS -> Pay : transitionTo(REJECTED, reason)
+    PS --> API : rejected(reason)
+    API --> Customer : payment rejected, with reason
+end
+
+PS -> Wallet : hold(totalAmount, payment)
+note right of Wallet
+  Atomic: only if available balance >= total,
+  append ledger entry PAYMENT_HOLD
+  (available -total / held +total).
+  FundsHold(status = HELD) is recorded for this payment.
+
+  Balances are derived from LedgerEntry, never overwritten.
+end note
+
+break insufficient available balance
+    Wallet --> PS : insufficient funds\n(no ledger entry, no hold)
+    PS -> Pay : transitionTo(REJECTED, "insufficient funds")
+    PS --> API : rejected(insufficient funds)
+    API --> Customer : payment rejected
+end
+
+Wallet --> PS : LedgerEntry(PAYMENT_HOLD)
+PS -> Pay : transitionTo(FUNDS_HELD, "funds held")
+
+== 4. Biller call and outcome ==
+note over PS, Pay
+  Every status change appends a PaymentEvent.
+  Every money movement creates a LedgerEntry.
+  AuditLogEntry records auditable actions and changes (FR-25).
+end note
+
+PS -> Pay : transitionTo(SENT_TO_BILLER, "sent to biller")
+PS -> Adapter : pay(payment.reference, billAmount, inputValues)
+Adapter -> Biller : payment request (unique reference)
+note over Adapter : biller timeout = 10 s (configuration)
+
+alt Biller confirms (ElectroCo, AquaCo)
+    Biller --> Adapter : success
+    Adapter --> PS : Confirmed
+
+    note over PS, Fees
+      One atomic database transaction:
+      - Capture the held funds.
+      - Record the PAYMENT_CAPTURE ledger entry.
+      - Mark the FundsHold as CAPTURED.
+      - Transition Payment to COMPLETED.
+      - Record the fee income ledger entry.
+      - Record agent commission debit and credit entries, if applicable.
+
+      All financial records and payment completion must commit together.
+      PaymentEvent and required audit records are persisted consistently.
+      Notification is sent only after commit.
+    end note
+
+    PS -> Wallet : captureHold(payment)
+    Wallet --> PS : LedgerEntry(PAYMENT_CAPTURE)\n(held -totalAmount, available unchanged)
+    PS -> Pay : transitionTo(COMPLETED, "biller confirmed")
+    PS -> Fees : settleFeeAndCommission(payment)
+    Fees -> Wallet : credit(fee, FEE_INCOME, reference)\n[platform wallet]
+
+    opt payment performed by an Agent
+        Fees -> Wallet : credit(commission, COMMISSION_CREDIT, reference)\n[agent wallet]
+        Fees -> Wallet : credit(commission, COMMISSION_DEBIT, reference)\n[platform wallet]
+    end
+
+    PS ->> Notif : sendReceipt(payment) SMS + push\n(asynchronous, after commit)
+
+else Biller refuses
+    Biller --> Adapter : error code
+    Adapter --> PS : Refused(reason)
+
+    note over PS, Wallet
+      One atomic database transaction:
+      - Transition Payment to FAILED.
+      - Release the held funds.
+      - Record the HOLD_RELEASE ledger entry.
+      - Mark the FundsHold as RELEASED.
+      - Transition Payment to REFUNDED after successful release.
+      - Record the corresponding PaymentEvent and audit records.
+    end note
+
+    PS -> Pay : transitionTo(FAILED, reason)
+    PS -> Wallet : releaseHold(payment)
+    Wallet --> PS : LedgerEntry(HOLD_RELEASE)\n(available +total, held -total)
+    PS -> Pay : transitionTo(REFUNDED, "hold released")\nonly after the hold was released successfully
+
+    PS ->> Notif : sendFailure(payment, reason)\n(asynchronous, after commit)
+
+else No response within 10 s
+    Adapter --> PS : Timeout
+    PS -> Pay : transitionTo(UNKNOWN, "biller timeout")
+    PS -> Pay : queryAttempts = 0, nextQueryAt = now + 1 min
+
+    note right of Pay
+      Funds stay held, no ledger entry.
+      Never refunded automatically.
+      Re-query at 1, 5, 15 min: see Part 2.
+    end note
+
+    PS ->> Notif : sendProcessing(payment)\n"still being processed"
+
+else TopUpNet answers "accepted" (final result by callback)
+    Biller --> Adapter : accepted
+    Adapter --> PS : Accepted (pending)
+
+    note right of Pay
+      Status stays SENT_TO_BILLER, funds stay held.
+      Final result arrives later: see Part 2.
+    end note
+end
+
+PS --> API : payment result (current status)
+API --> Customer : result
+
+note over Notif
+  Notification failure never changes the payment status.
+  It is retried 3 times, then marked UNDELIVERED.
+end note
+
+@enduml

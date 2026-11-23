@@ -1,0 +1,104 @@
+@startuml PayABill_Part2_UnknownAndCallback
+title PayLink - Pay a Bill (Part 2: Unknown re-query and TopUpNet callback)
+
+skinparam shadowing false
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam ParticipantPadding 14
+autonumber
+
+participant "PaymentService" as PS <<service>> #E8F0FE
+participant "Payment" as Pay <<domain>> #FFF8E1
+participant "Wallet" as Wallet <<domain>> #FFF8E1
+participant "FeeService" as Fees <<service>> #E8F0FE
+participant "BillerAdapter" as Adapter <<service>> #E8F0FE
+participant "Biller System" as Biller <<external>> #EEEEEE
+participant "NotificationService" as Notif <<service>> #E8F0FE
+
+== A. Re-query of an Unknown payment ==
+
+note over PS
+  A scheduler fires when payment.nextQueryAt is due.
+  Schedule, always counted from the moment the payment entered UNKNOWN:
+  attempt 1 at +1 min, attempt 2 at +5 min, attempt 3 at +15 min.
+end note
+
+note over PS, Pay
+  Re-query processing must be atomic with payment status updates.
+  Use database locking or equivalent concurrency control.
+
+  A callback and a re-query may arrive simultaneously.
+  Only one final outcome can be applied to the Payment.
+  The corresponding wallet operation must also happen exactly once.
+end note
+
+loop up to 3 attempts (+1, +5, +15 min after UNKNOWN), stop at the first final answer
+    PS -> Adapter : queryStatus(payment.reference)
+    Adapter -> Biller : status query
+    Biller --> Adapter : status
+    Adapter --> PS : Confirmed / Refused / StillUnknown
+
+    PS -> Pay : add PaymentEvent(BILLER_QUERY), queryAttempts + 1
+
+    alt Confirmed
+        ref over PS, Notif : Complete payment (UNKNOWN to COMPLETED)\nsame steps as "Biller confirms" in Part 1
+
+    else Refused
+        ref over PS, Notif : Fail payment (UNKNOWN to FAILED to REFUNDED)\nsame steps as "Biller refuses" in Part 1
+
+    else StillUnknown
+        PS -> Pay : nextQueryAt = UNKNOWN time + 5 min (after attempt 1)\nor UNKNOWN time + 15 min (after attempt 2)\nor none (after attempt 3)
+    end
+end
+
+note over PS, Pay
+  After the 3rd unanswered query (+15 min), no further automatic
+  query is scheduled. The payment stays UNKNOWN with funds held
+  and waits for nightly reconciliation. It is never refunded automatically.
+end note
+
+== B. TopUpNet asynchronous callback ==
+
+Biller -> Adapter : callback(externalEventId, reference, result)
+Adapter -> PS : handleCallback(externalEventId, reference, result)
+
+note over PS, Wallet
+  Process callback, payment transition and wallet operation
+  with concurrency control in a database transaction.
+
+  Lock the Payment or use an equivalent atomic update.
+  Recheck its current status before applying the result.
+  If another process already resolved it, do not repeat
+  the capture or hold release.
+end note
+
+PS -> PS : find BillerCallback by externalEventId (unique)
+
+break duplicate callback
+    PS -> PS : BillerCallback.status = DUPLICATE_IGNORED\nadd PaymentEvent(DUPLICATE_CALLBACK_IGNORED) [logged]
+    PS --> Adapter : acknowledged, payment not touched
+    Adapter --> Biller : 200 OK
+end
+
+PS -> PS : store BillerCallback(status = RECEIVED)
+PS -> Pay : add PaymentEvent(CALLBACK_RECEIVED)
+
+break payment already final (e.g. resolved earlier by re-query)
+    PS -> Pay : canTransitionTo(next) = false, no change
+    PS -> PS : BillerCallback.status = PROCESSED, event logged
+    PS --> Adapter : acknowledged
+    Adapter --> Biller : 200 OK
+end
+
+alt result = SUCCESS
+    ref over PS, Notif : Complete payment (to COMPLETED)\nsame steps as "Biller confirms" in Part 1
+
+else result = FAILED
+    ref over PS, Notif : Fail payment (to FAILED to REFUNDED)\nsame steps as "Biller refuses" in Part 1
+end
+
+PS -> PS : BillerCallback.status = PROCESSED
+PS --> Adapter : acknowledged
+Adapter --> Biller : 200 OK
+
+@enduml
