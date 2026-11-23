@@ -1,0 +1,664 @@
+@startuml
+title PayLink - Domain Class Diagram (Phase 1)
+
+skinparam classAttributeIconSize 0
+skinparam shadowing false
+skinparam packageStyle rectangle
+hide empty members
+
+' ============================================================
+' Value object: all money uses an exact decimal, never float
+' ============================================================
+class Money <<value object>> {
+  amount : Decimal
+  currency : String = "EGP"
+}
+
+note right of Money
+  Exact decimal only (Python Decimal / PostgreSQL NUMERIC).
+  Every attribute typed Money below uses this.
+end note
+
+' ============================================================
+package "Accounts & Wallet" {
+
+  abstract class Account {
+    - id : UUID
+    - displayName : String
+    - phoneNumber : String
+    - email : String [0..1]
+    - status : AccountStatus
+    - blockedUntil : DateTime [0..1]
+    - blockReason : String [0..1]
+    + isBlockedAt(time : DateTime) : Boolean
+  }
+
+  class Customer {
+    - registeredAt : DateTime
+    + upgradeTo(level : VerificationLevel) : void
+  }
+
+  class Agent {
+    - terminalCode : String
+  }
+
+  class PlatformAccount <<system>> {
+    - name : String
+  }
+
+  class VerificationLevel {
+    - name : String
+    - dailyLimit : Money
+  }
+
+  class Wallet {
+    - id : UUID
+    - currency : String = "EGP"
+    + /availableBalance : Money
+    + /heldBalance : Money
+    + canCover(amount : Money) : Boolean
+    + credit(amount : Money, type : LedgerEntryType, ref : String) : LedgerEntry
+    + hold(amount : Money, payment : Payment) : LedgerEntry
+    + releaseHold(payment : Payment) : LedgerEntry
+    + captureHold(payment : Payment) : LedgerEntry
+  }
+
+  class LedgerEntry <<immutable>> {
+    - id : UUID
+    - type : LedgerEntryType
+    - availableDelta : Money
+    - heldDelta : Money
+    - createdAt : DateTime
+    - reference : String
+    - description : String
+  }
+
+  class WalletTopUp {
+    - id : UUID
+    - amount : Money
+    - method : TopUpMethod
+    - reference : String
+    - status : TopUpStatus
+    - createdAt : DateTime
+  }
+
+  enum TopUpMethod {
+    SIMULATED_CARD
+    AGENT_CASH
+  }
+
+  enum TopUpStatus {
+    PENDING
+    COMPLETED
+    FAILED
+  }
+
+  enum AccountStatus {
+    ACTIVE
+    BLOCKED
+  }
+
+  enum LedgerEntryType {
+    TOP_UP
+    PAYMENT_HOLD
+    HOLD_RELEASE
+    PAYMENT_CAPTURE
+    REFUND
+    FEE_INCOME
+    COMMISSION_CREDIT
+    COMMISSION_DEBIT
+  }
+}
+
+note bottom of Wallet
+  Balances are NEVER stored or overwritten.
+  availableBalance = sum(LedgerEntry.availableDelta)
+  heldBalance      = sum(LedgerEntry.heldDelta)
+  Invariants: both >= 0 at all times; hold() must be atomic
+  (two concurrent payments, balance covers only one).
+end note
+
+note bottom of LedgerEntry
+  Append-only. Examples (352.50 payment):
+  PAYMENT_HOLD    available -352.50 / held +352.50
+  PAYMENT_CAPTURE available    0.00 / held -352.50
+  HOLD_RELEASE    available +352.50 / held -352.50
+  TOP_UP          available +X      / held 0
+  Daily usage is computed from payments, not stored.
+end note
+
+note bottom of VerificationLevel
+  Basic = 5,000 EGP/day, Verified = 30,000 EGP/day.
+  Values live in editable configuration (FR-24),
+  not in code. Global single-payment min/max (5-10,000)
+  is a system setting.
+end note
+
+' ============================================================
+package "Biller Catalog" {
+
+  class Biller {
+    - id : UUID
+    - name : String
+    - category : BillerCategory
+    - integrationStyle : IntegrationStyle
+    - active : Boolean
+  }
+
+  class BillerService {
+    - id : UUID
+    - name : String
+    - minAmount : Money
+    - maxAmount : Money
+    - active : Boolean
+    + isPayable() : Boolean
+  }
+
+  class RequiredField {
+    - name : String
+    - label : String
+    - validationPattern : String [0..1]
+  }
+
+  enum BillerCategory {
+    ELECTRICITY
+    WATER
+    MOBILE
+    INTERNET
+  }
+
+  enum IntegrationStyle {
+    REST_SYNC
+    SOAP_XML
+    REST_ASYNC_CALLBACK
+    BATCH_FILE
+  }
+}
+
+note right of BillerService
+  isPayable() = biller.active AND service.active.
+  Electricity requires "meterNumber";
+  Mobile top-up requires "phoneNumber".
+end note
+
+' ============================================================
+package "Fees & Commissions" {
+
+  class FeeRule {
+    - id : UUID
+    - type : FeeRuleType
+    - validFrom : Date [0..1]
+    - validTo : Date [0..1]
+    - parameters : Map<String, Decimal>
+    + calculate(amount : Money) : Money
+  }
+
+  class Fee {
+    - amount : Money
+    - calculatedAt : DateTime
+  }
+
+  class Commission {
+    - rate : Decimal
+    - amount : Money
+    - creditedAt : DateTime
+  }
+
+  enum FeeRuleType {
+    FIXED
+    PERCENTAGE
+    TIERED
+    PROMOTIONAL
+  }
+}
+
+note bottom of FeeRule
+  No fee values in code. Fixed 2.50, 1.5% with min 1,
+  tiers (2 up to 200, 4 above), promo window and the
+  40% commission rate all come from configuration.
+end note
+
+' ============================================================
+package "Payment Processing" {
+
+  class BillInquiry {
+    - id : UUID
+    - inquiryReference : String
+    - inputValues : Map<String, String>
+    - billAmount : Money
+    - createdAt : DateTime
+    - expiresAt : DateTime [0..1]
+  }
+
+  class Payment {
+    - id : UUID
+    - reference : String {unique}
+    - amount : Money
+    + /totalAmount : Money
+    - status : PaymentStatus
+    - inputValues : Map<String, String>
+    - failureReason : String [0..1]
+    - queryAttempts : Integer
+    - nextQueryAt : DateTime [0..1]
+    - createdAt : DateTime
+    - updatedAt : DateTime
+    + canTransitionTo(next : PaymentStatus) : Boolean
+    + transitionTo(next : PaymentStatus, reason : String) : void
+    + isFinal() : Boolean
+    + isHoldingFunds() : Boolean
+  }
+
+  class FundsHold {
+    - id : UUID
+    - amount : Money
+    - status : HoldStatus
+    - createdAt : DateTime
+    - resolvedAt : DateTime [0..1]
+  }
+
+  class PaymentEvent <<immutable>> {
+    - id : UUID
+    - eventType : PaymentEventType
+    - fromStatus : PaymentStatus [0..1]
+    - toStatus : PaymentStatus [0..1]
+    - occurredAt : DateTime
+    - source : String
+    - reason : String [0..1]
+  }
+
+  class BillerCallback {
+    - id : UUID
+    - externalEventId : String {unique}
+    - result : CallbackResult
+    - receivedAt : DateTime
+    - processedAt : DateTime [0..1]
+    - status : CallbackStatus
+  }
+
+  class IdempotencyRecord {
+    - key : String
+    - requestFingerprint : String
+    - createdAt : DateTime
+  }
+
+  class RefundRequest {
+    - id : UUID
+    - reason : String
+    - status : RefundRequestStatus
+    - requestedAt : DateTime
+    - decidedAt : DateTime [0..1]
+    - decisionNote : String [0..1]
+  }
+
+  class Refund {
+    - id : UUID
+    - amount : Money
+    - reason : String
+    - status : RefundStatus
+    - createdAt : DateTime
+    - completedAt : DateTime [0..1]
+  }
+
+  enum HoldStatus {
+    HELD
+    CAPTURED
+    RELEASED
+  }
+
+  enum CallbackResult {
+    SUCCESS
+    FAILED
+  }
+
+  enum CallbackStatus {
+    RECEIVED
+    PROCESSED
+    DUPLICATE_IGNORED
+  }
+
+  enum RefundStatus {
+    PENDING
+    COMPLETED
+    FAILED
+  }
+
+  enum PaymentStatus {
+    INITIATED
+    FUNDS_HELD
+    SENT_TO_BILLER
+    COMPLETED
+    FAILED
+    UNKNOWN
+    REJECTED
+    REFUNDED
+  }
+
+  enum PaymentEventType {
+    STATUS_CHANGE
+    BILLER_QUERY
+    CALLBACK_RECEIVED
+    DUPLICATE_CALLBACK_IGNORED
+  }
+
+  enum RefundRequestStatus {
+    REQUESTED
+    APPROVED
+    REJECTED
+  }
+}
+
+note right of Payment
+  totalAmount = amount + fee.amount
+
+  Allowed transitions ONLY:
+  Initiated -> FundsHeld | Rejected
+  FundsHeld -> SentToBiller
+  SentToBiller -> Completed | Failed | Unknown
+  Unknown -> Completed | Failed
+  Failed -> Refunded
+
+  Final: Completed, Rejected, Refunded.
+
+  Unknown is NEVER refunded automatically.
+  isHoldingFunds() true for FundsHeld, SentToBiller, Unknown.
+end note
+
+note bottom of FundsHold
+  Represents the actual reserved amount.
+  HELD while payment is FundsHeld, SentToBiller or Unknown.
+  CAPTURED when payment completes.
+  RELEASED when payment fails.
+end note
+
+note bottom of IdempotencyRecord
+  Unique per (key, scope account). A repeated request
+  with the same key returns the original Payment.
+  Same key + different fingerprint = conflict.
+end note
+
+note bottom of RefundRequest
+  FR-27 (Could): only for a COMPLETED payment.
+  Support approves or rejects the request.
+  Approval creates a separate Refund operation.
+  The original Payment.status stays COMPLETED because
+  section 2.5 defines Completed as final.
+end note
+
+note bottom of Refund
+  Represents the actual refund operation for an
+  approved FR-27 request.
+  Its ledger entry records the returned money.
+  It does not change the original Payment status.
+end note
+
+' ============================================================
+package "Notifications" {
+
+  class Notification {
+    - id : UUID
+    - channel : NotificationChannel
+    - templateCode : String
+    - content : String
+    - status : NotificationStatus
+    - attemptCount : Integer
+    - lastAttemptAt : DateTime [0..1]
+    - createdAt : DateTime
+  }
+
+  enum NotificationChannel {
+    SMS
+    PUSH
+    EMAIL
+  }
+
+  enum NotificationStatus {
+    PENDING
+    SENT
+    UNDELIVERED
+  }
+}
+
+note bottom of Notification
+  Failure never changes Payment.status.
+  Max retries comes from configuration (3).
+end note
+
+' ============================================================
+package "Fraud Checks" {
+
+  class PaymentLimitConfig {
+    - minAmount : Money
+    - maxAmount : Money
+    - active : Boolean
+  }
+
+  class VelocityRule {
+    - maxPayments : Integer
+    - windowSeconds : Integer
+    - blockDurationMinutes : Integer
+    - active : Boolean
+  }
+}
+
+note bottom of PaymentLimitConfig
+  Global single-payment limits:
+  Minimum = 5 EGP
+  Maximum = 10,000 EGP
+  Values are editable configuration (FR-24).
+end note
+
+note bottom of VelocityRule
+  More than 5 payments in 60 seconds from one account
+  causes a 10-minute block.
+  Values are editable configuration.
+end note
+
+' ============================================================
+package "Reconciliation" {
+
+  class SettlementFile {
+    - id : UUID
+    - fileName : String
+    - settlementDate : Date
+    - receivedAt : DateTime
+    - status : String
+  }
+
+  class SettlementRecord {
+    - id : UUID
+    - rowNumber : Integer
+    - billerReference : String
+    - amount : Money
+    - billerStatus : String
+  }
+
+  class ReconciliationReport {
+    - id : UUID
+    - settlementDate : Date
+    - sourceFileName : String
+    - generatedAt : DateTime
+  }
+
+  class ReconciliationDifference {
+    - id : UUID
+    - type : DifferenceType
+    - billerReference : String
+    - settlementAmount : Money [0..1]
+    - status : DifferenceStatus
+    - reviewNote : String [0..1]
+    - reviewedAt : DateTime [0..1]
+  }
+
+  enum DifferenceType {
+    MISSING_IN_PAYLINK
+    MISSING_IN_SETTLEMENT
+    STATUS_MISMATCH
+    AMOUNT_MISMATCH
+  }
+
+  enum DifferenceStatus {
+    OPEN
+    REVIEWED
+  }
+}
+
+note bottom of ReconciliationDifference
+  Hard case 7: settlement lists a payment PayLink has
+  as FAILED -> STATUS_MISMATCH, OPEN until support reviews.
+  A settlement record may match no PayLink payment.
+end note
+
+' ============================================================
+package "Administration & Audit" {
+
+  class StaffUser {
+    - id : UUID
+    - name : String
+    - role : StaffRole
+  }
+
+  class AuditLogEntry <<immutable>> {
+    - id : UUID
+    - actorType : ActorType
+    - actorId : String
+    - action : String
+    - entityType : String
+    - entityId : String
+    - reason : String
+    - occurredAt : DateTime
+  }
+
+  enum StaffRole {
+    ADMIN
+    SUPPORT_EMPLOYEE
+  }
+
+  enum ActorType {
+    CUSTOMER
+    AGENT
+    ADMIN
+    SUPPORT_EMPLOYEE
+    BILLER_SYSTEM
+    SYSTEM
+  }
+}
+
+note bottom of AuditLogEntry
+  Who / when / why (FR-25). Covers every money movement and
+  admin action. actorId is a plain reference, not an arrow,
+  because the actor may be an Account, a StaffUser, a biller
+  system or the system itself.
+end note
+
+' ============================================================
+' Relationships
+' ============================================================
+
+' --- Accounts & Wallet ---
+Account <|-- Customer
+Account <|-- Agent
+Account <|-- PlatformAccount
+
+Account "1" *-- "1" Wallet : owns >
+Wallet "1" *-- "0..*" LedgerEntry : records >
+
+Customer "0..*" --> "1" VerificationLevel : level
+
+Wallet "1" <-- "0..*" WalletTopUp : creditedWallet
+WalletTopUp "1" --> "0..1" LedgerEntry : creates >
+WalletTopUp "0..*" --> "1" Account : initiatedBy
+
+Account ..> AccountStatus
+LedgerEntry ..> LedgerEntryType
+WalletTopUp ..> TopUpMethod
+WalletTopUp ..> TopUpStatus
+
+' --- Biller Catalog ---
+Biller "1" *-- "1..*" BillerService : offers >
+BillerService "1" *-- "1..*" RequiredField : requires >
+
+Biller ..> BillerCategory
+Biller ..> IntegrationStyle
+
+' --- Payment Processing ---
+BillInquiry "0..*" --> "1" Account : requestedBy
+BillInquiry "0..*" --> "1" BillerService : checks >
+
+Payment "0..*" --> "1" Customer : payer
+Payment "0..*" --> "0..1" Agent : performedBy
+Payment "0..*" --> "1" BillerService : paysFor
+Payment "0..*" --> "0..1" BillInquiry : basedOn >
+
+Payment "1" *-- "1..*" PaymentEvent : history >
+Payment "1" *-- "0..1" FundsHold : reserves >
+Wallet "1" -- "0..*" FundsHold : holds >
+FundsHold "1" --> "1..*" LedgerEntry : recordedBy >
+
+Payment ..> PaymentStatus
+PaymentEvent ..> PaymentEventType
+FundsHold ..> HoldStatus
+
+BillerCallback "0..*" --> "1" Payment : concerns >
+BillerCallback "1" --> "1" PaymentEvent : recordsAs >
+BillerCallback ..> CallbackResult
+BillerCallback ..> CallbackStatus
+
+IdempotencyRecord "1" --> "0..1" Payment : result
+IdempotencyRecord "0..*" --> "1" Account : scopedTo
+
+LedgerEntry "0..*" --> "0..1" Payment : relatesTo
+
+RefundRequest "0..*" --> "1" Payment : refundsPayment
+RefundRequest "0..*" --> "1" Customer : requestedBy
+RefundRequest "0..*" --> "0..1" StaffUser : decidedBy
+RefundRequest "1" --> "0..1" Refund : creates >
+RefundRequest ..> RefundRequestStatus
+
+Refund "0..*" --> "1" Payment : refunds >
+Refund "1" --> "1" LedgerEntry : creates >
+Refund ..> RefundStatus
+
+' --- Fees & Commissions ---
+BillerService "1" --> "1..*" FeeRule : feeRules
+
+Payment "1" *-- "1" Fee : charges >
+Fee "0..*" --> "1" FeeRule : calculatedBy
+Fee "0..*" --> "0..1" LedgerEntry : incomeEntry
+
+Payment "1" *-- "0..1" Commission : yields >
+Commission "0..*" --> "1" Agent : earnedBy
+Commission "1" --> "1" LedgerEntry : agentCreditEntry
+Commission "1" --> "1" LedgerEntry : platformDebitEntry
+
+FeeRule ..> FeeRuleType
+
+' --- Notifications ---
+Notification "0..*" --> "1" Payment : concerns
+Notification "0..*" --> "1" Account : recipient
+
+Notification ..> NotificationChannel
+Notification ..> NotificationStatus
+
+' --- Fraud Checks ---
+Account ..> PaymentLimitConfig : checkedAgainst
+Account ..> VelocityRule : checkedAgainst
+
+' --- Reconciliation ---
+SettlementFile "1" *-- "1..*" SettlementRecord : contains >
+SettlementFile "1" --> "1" ReconciliationReport : generates >
+
+ReconciliationReport "0..*" --> "1" Biller : forBiller
+SettlementRecord "0..*" --> "0..1" Payment : matchedPayment
+
+ReconciliationReport "1" *-- "0..*" ReconciliationDifference : contains >
+ReconciliationDifference "0..*" --> "0..1" Payment : concerns
+ReconciliationDifference "0..*" --> "0..1" SettlementRecord : concerns
+ReconciliationDifference "0..*" --> "0..1" StaffUser : reviewedBy
+
+ReconciliationDifference ..> DifferenceType
+ReconciliationDifference ..> DifferenceStatus
+
+' --- Administration & Audit ---
+StaffUser ..> StaffRole
+AuditLogEntry ..> ActorType
+@enduml
