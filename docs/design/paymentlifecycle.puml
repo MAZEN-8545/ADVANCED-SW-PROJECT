@@ -1,0 +1,36 @@
+@startuml
+title PayLink - Payment Life Cycle
+hide empty description
+
+[*] --> Initiated
+
+Initiated --> FundsHeld : fraud checks pass [funds enough] / hold funds
+Initiated --> Rejected : fraud check fails or insufficient funds / reject payment
+
+FundsHeld --> SentToBiller : request sent to biller / send biller request
+
+SentToBiller --> Completed : biller confirms / convert hold to charge,\ncredit fee income, record commission
+SentToBiller --> Failed : biller refuses / mark payment failed
+SentToBiller --> Unknown : no answer [after 10 seconds] / mark payment unknown
+
+Unknown --> Completed : biller later confirms\n(callback, retry or settlement) / finalize charge
+Unknown --> Failed : biller later refuses or\nreconciliation finds no payment / mark payment failed
+
+Failed --> Refunded : hold released to wallet / release held funds
+
+Completed --> [*]
+Rejected --> [*]
+Refunded --> [*]
+
+note right of Unknown
+  Re-queried up to 3 times
+  (after 1, 5 and 15 minutes),
+  then waits for reconciliation.
+end note
+
+note bottom of Unknown
+  NEVER refunded automatically.
+  Money is returned only after the system
+  is sure the biller did not receive it.
+end note
+@enduml
