@@ -1,81 +1,71 @@
-@startuml
-!pragma layout smetana
-skinparam backgroundColor white
+@startuml PayLinkMonolithicArchitecture
+title PayLink - High-Level Monolithic Architecture
+
 skinparam shadowing false
-skinparam defaultFontName Arial
-skinparam defaultFontSize 13
-skinparam ArrowColor #444444
-skinparam roundCorner 12
-skinparam nodesep 40
-skinparam ranksep 50
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+skinparam defaultTextAlignment center
+skinparam linetype ortho
 
-skinparam rectangle {
-  BackgroundColor #FFFFFF
-  BorderColor #2F5597
+actor "Customer / Agent" as User
+actor Admin
+
+package "PayLink Monolithic Application\n(single deployable unit)" {
+  component "API Layer" as API
+
+  package "Business Modules" {
+    component "Accounts and Wallet" as Accounts
+    component "Payment Processing" as Payment
+    component "Biller Catalog" as Catalog
+    component "Fees and Commissions" as Fees
+    component "Biller Integration" as Integration
+    component "Notifications" as Notifications
+    component "Fraud Checks\n(optional)" as Fraud
+    component "Reconciliation\n(optional)" as Reconciliation
+  }
+
+  component "Persistence / Database Access" as Persistence
+
+  API --> Accounts : authentication / authorization
+  API --> Payment : authorized requests
+
+  Payment --> Accounts : wallet operations
+  Payment --> Catalog : biller / service data
+  Payment --> Fees : fee calculation
+  Payment --> Fraud : risk checks
+  Payment --> Integration : biller requests
+  Payment --> Notifications : payment events
+  Reconciliation --> Integration : settlement results
+
+  Accounts --> Persistence
+  Payment --> Persistence
+  Catalog --> Persistence
+  Fees --> Persistence
+  Integration --> Persistence
+  Notifications --> Persistence
+  Fraud --> Persistence
+  Reconciliation --> Persistence
 }
-skinparam database {
-  BackgroundColor #FFF2CC
-  BorderColor #BF9000
-}
-skinparam cloud {
-  BackgroundColor #EDEDED
-  BorderColor #7F7F7F
-}
-skinparam actor {
-  BackgroundColor #FFFFFF
-  BorderColor #2F5597
-}
 
-title Paylink - Monolithic Architecture (High Level)
+database "PayLink Shared\nPostgreSQL Database" as DB
+Persistence --> DB : SQL
 
-actor "User" as user
-actor "Admin" as admin
+cloud "ElectroCo API\nREST / JSON" as ElectroCo
+cloud "AquaCo API\nSOAP-style XML over HTTP" as AquaCo
+cloud "TopUpNet API\nREST request + asynchronous callback" as TopUpNet
+cloud "NetCo (optional)\nBatch CSV file exchange" as NetCo
 
-rectangle "Paylink Monolithic Application\n(single deployable unit)" as app #EAF1FB {
+User --> API : login / requests
+Admin --> API : admin requests
 
-  rectangle "Authentication\nModule" as auth #DEEAF6
-  rectangle "User Management\nModule" as usermgmt #DEEAF6
-  rectangle "Bill Payment\nModule" as billpay #DEEAF6
-  rectangle "Biller Integration\nModule" as biller #DEEAF6
-  rectangle "Transaction Management\nModule" as txn #DEEAF6
-  rectangle "Database Access\nModule" as dam #C5D9F1
-}
-
-database "Paylink\nShared Database" as db
-
-cloud "ElectroCo API\n(REST / JSON)" as electro
-cloud "AquaCo API\n(XML)" as aqua
-cloud "TopUpNet API\n(async + callback)" as topup
-cloud "Other Biller APIs\n(optional, e.g. NetCo batch CSV)" as other
-
-' Actors enter the application
-user --> auth : login / requests
-admin --> auth : login / admin requests
-
-' Internal flow between modules (in-process calls)
-auth --> usermgmt : verified identity
-auth --> billpay : authorized payment request
-billpay --> biller : submit bill payment
-billpay --> txn : record / update transaction
-
-' Every module reaches the database only through the Database Access Module
-auth --> dam
-usermgmt --> dam
-billpay --> dam
-txn --> dam
-dam --> db : SQL
-
-' External biller communication (outside the application boundary)
-biller ..> electro : HTTP / REST
-biller ..> aqua : HTTP / XML
-biller ..> topup : HTTP / async
-topup ..> biller : callback
-biller ..> other : HTTP / file
+Integration ..> ElectroCo : HTTP / REST
+Integration ..> AquaCo : HTTP / XML
+Integration ..> TopUpNet : REST request
+TopUpNet ..> Integration : callback
+Integration ..> NetCo : CSV upload / result file
 
 legend right
-  |= Line |= Meaning |
-  | <color:#444444>──────▶</color> | Internal in-process call (same application) |
-  | <color:#444444>- - - ▶</color> | External biller call (HTTP) |
+  -->  Internal module call
+  ..>  External communication
 endlegend
-
 @enduml
