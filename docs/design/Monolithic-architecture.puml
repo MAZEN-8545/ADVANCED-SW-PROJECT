@@ -1,0 +1,81 @@
+@startuml
+!pragma layout smetana
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam defaultFontSize 13
+skinparam ArrowColor #444444
+skinparam roundCorner 12
+skinparam nodesep 40
+skinparam ranksep 50
+
+skinparam rectangle {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5597
+}
+skinparam database {
+  BackgroundColor #FFF2CC
+  BorderColor #BF9000
+}
+skinparam cloud {
+  BackgroundColor #EDEDED
+  BorderColor #7F7F7F
+}
+skinparam actor {
+  BackgroundColor #FFFFFF
+  BorderColor #2F5597
+}
+
+title Paylink - Monolithic Architecture (High Level)
+
+actor "User" as user
+actor "Admin" as admin
+
+rectangle "Paylink Monolithic Application\n(single deployable unit)" as app #EAF1FB {
+
+  rectangle "Authentication\nModule" as auth #DEEAF6
+  rectangle "User Management\nModule" as usermgmt #DEEAF6
+  rectangle "Bill Payment\nModule" as billpay #DEEAF6
+  rectangle "Biller Integration\nModule" as biller #DEEAF6
+  rectangle "Transaction Management\nModule" as txn #DEEAF6
+  rectangle "Database Access\nModule" as dam #C5D9F1
+}
+
+database "Paylink\nShared Database" as db
+
+cloud "ElectroCo API\n(REST / JSON)" as electro
+cloud "AquaCo API\n(XML)" as aqua
+cloud "TopUpNet API\n(async + callback)" as topup
+cloud "Other Biller APIs\n(optional, e.g. NetCo batch CSV)" as other
+
+' Actors enter the application
+user --> auth : login / requests
+admin --> auth : login / admin requests
+
+' Internal flow between modules (in-process calls)
+auth --> usermgmt : verified identity
+auth --> billpay : authorized payment request
+billpay --> biller : submit bill payment
+billpay --> txn : record / update transaction
+
+' Every module reaches the database only through the Database Access Module
+auth --> dam
+usermgmt --> dam
+billpay --> dam
+txn --> dam
+dam --> db : SQL
+
+' External biller communication (outside the application boundary)
+biller ..> electro : HTTP / REST
+biller ..> aqua : HTTP / XML
+biller ..> topup : HTTP / async
+topup ..> biller : callback
+biller ..> other : HTTP / file
+
+legend right
+  |= Line |= Meaning |
+  | <color:#444444>──────▶</color> | Internal in-process call (same application) |
+  | <color:#444444>- - - ▶</color> | External biller call (HTTP) |
+endlegend
+
+@enduml
