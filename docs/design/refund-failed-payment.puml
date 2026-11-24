@@ -1,0 +1,79 @@
+@startuml RefundFailedPayment
+title PayLink - Refund a Failed Payment
+
+skinparam shadowing false
+skinparam maxMessageSize 220
+skinparam responseMessageBelowArrow true
+skinparam ParticipantPadding 14
+autonumber
+
+participant "PaymentService" as PS <<service>> #E8F0FE
+participant "Payment" as Pay <<domain>> #FFF8E1
+participant "Wallet" as Wallet <<domain>> #FFF8E1
+participant "NotificationService" as Notif <<service>> #E8F0FE
+
+note over PS
+  Called when a payment must be failed and its held funds returned, for example when:
+  - the biller refuses the payment
+  - a later status query shows an UNKNOWN payment failed
+  - a TopUpNet callback returns FAILED
+  What triggers it after reconciliation is not defined (unresolved).
+  This is NOT the FR-27 refund of a COMPLETED payment.
+end note
+
+[-> PS : failAndRefund(payment, reason)
+
+== 1. Check the payment ==
+note over PS, Pay
+  Working assumption: one database transaction from here until the commit.
+  Working implementation assumption: the Payment is locked and its status
+  rechecked inside the transaction, so two triggers for the same payment
+  cannot both continue.
+end note
+PS -> Pay : canTransitionTo(FAILED)
+PS -> Pay : isHoldingFunds()
+break payment cannot transition to FAILED or is not holding funds
+    PS -> PS : no change, no ledger entry, no notification
+    note right of PS : What the caller receives is not defined (unresolved).
+end
+
+== 2. Fail the payment ==
+PS -> Pay : transitionTo(FAILED, reason)
+note right of Pay
+  Appends PaymentEvent(STATUS_CHANGE)
+  SENT_TO_BILLER or UNKNOWN -> FAILED.
+end note
+
+== 3. Release the held funds ==
+PS -> Wallet : releaseHold(payment)
+note right of Wallet
+  Appends LedgerEntry HOLD_RELEASE for the whole total (amount + fee):
+  available +total / held -total.
+  FundsHold.status = RELEASED.
+  Balances are derived from LedgerEntry, never overwritten.
+end note
+break release fails: FundsHold missing or not HELD (validation), or database error
+    Wallet --> PS : error
+    PS -> PS : (internal) roll back the whole transaction\n(payment keeps its previous status, nothing written)
+    note right of PS : Handling of either failure (retry, alert) is not defined by the brief (unresolved).
+end
+Wallet --> PS : LedgerEntry(HOLD_RELEASE)
+
+== 4. Mark as refunded and commit ==
+PS -> Pay : transitionTo(REFUNDED, "hold released")
+note right of Pay
+  Appends PaymentEvent(STATUS_CHANGE)
+  FAILED -> REFUNDED (final state).
+end note
+PS -> PS : write AuditLogEntry\n(money movement and status change)
+note right of PS : The actor recorded in the audit entry is not defined (unresolved).
+PS -> PS : (internal) commit transaction
+
+== 5. Notify the customer (after commit) ==
+PS ->> Notif : sendFailure(payment, reason)\n"payment failed, funds returned" (asynchronous)
+note over Notif
+  sendFailure is a conceptual service message, not a confirmed domain method.
+  Notification failure never changes the payment status or reverses the release.
+  It is retried 3 times, then marked UNDELIVERED.
+end note
+@enduml
