@@ -3,20 +3,20 @@ import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum
+from enum import StrEnum
 
 
-class BillerStatus(str, Enum):
+class BillerStatus(StrEnum):
     """Standard result status returned by a biller."""
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     PENDING = "PENDING"
     UNKNOWN = "UNKNOWN"
-
-
+    
 @dataclass(frozen=True)
 class BillerRequest:
     """Common payment data sent to any biller."""
+
     payment_ref: str
     customer_identifier: str
     amount: Decimal
@@ -26,6 +26,7 @@ class BillerRequest:
 @dataclass(frozen=True)
 class BillerResult:
     """Standardized result received from a biller."""
+
     payment_ref: str
     status: BillerStatus
     biller_ref: str | None = None
@@ -54,29 +55,20 @@ class BillerAdapter(ABC):
     async def pay(self, request: BillerRequest) -> BillerResult:
         """Execute payment; timeouts and adapter errors become UNKNOWN."""
         try:
-            result = await asyncio.wait_for(
-                self._pay(request), timeout=self.timeout_s
-            )
-        except asyncio.TimeoutError:
+            result = await asyncio.wait_for(self._pay(request), timeout=self.timeout_s)
+        except TimeoutError:
             logging.exception("Biller timeout: payment_ref=%s", request.payment_ref)
             return _unknown_result(request.payment_ref, "biller timeout")
         except Exception:
-            logging.exception(
-                "Unexpected adapter error: payment_ref=%s", request.payment_ref
-            )
-            return _unknown_result(
-                request.payment_ref, "unexpected adapter error"
-            )
+            logging.exception("Unexpected adapter error: payment_ref=%s", request.payment_ref)
+            return _unknown_result(request.payment_ref, "unexpected adapter error")
 
         if not isinstance(result, BillerResult):
             logging.error("Invalid adapter result: payment_ref=%s", request.payment_ref)
-            return _unknown_result(
-                request.payment_ref, "invalid adapter result"
-            )
+            return _unknown_result(request.payment_ref, "invalid adapter result")
         return result
 
     @abstractmethod
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Implement biller communication in a concrete adapter."""
         raise NotImplementedError
-    
