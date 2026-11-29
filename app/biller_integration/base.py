@@ -8,11 +8,13 @@ from enum import StrEnum
 
 class BillerStatus(StrEnum):
     """Standard result status returned by a biller."""
+
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     PENDING = "PENDING"
     UNKNOWN = "UNKNOWN"
-    
+
+
 @dataclass(frozen=True)
 class BillerRequest:
     """Common payment data sent to any biller."""
