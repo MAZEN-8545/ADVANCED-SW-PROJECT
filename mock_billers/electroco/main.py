@@ -1,0 +1,169 @@
+import asyncio
+import re
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+BILL_AMOUNT = Decimal("350.00")
+AMOUNT_PATTERN = re.compile(r"^\d+\.\d{2}$")
+CUSTOMERS = {"12345678": "Test Customer"}
+ERRORS = {
+    "METER_NOT_FOUND": (404, "The supplied meter number was not found."),
+    "ALREADY_PAID": (409, "The bill was already paid."),
+    "AMOUNT_MISMATCH": (422, "Requested amount does not match the bill."),
+    "SERVICE_UNAVAILABLE": (503, "ElectroCo cannot process the request."),
+}
+
+
+def error_body(reference, code):
+    return {
+        "paylink_reference": reference,
+        "error": {"code": code, "message": ERRORS[code][1]},
+    }
+
+
+def create_app():
+    mode = {"name": "normal", "value": None}
+    payments = {}
+    paid_meters = set()
+    app = FastAPI()
+
+    async def deliver(meter, status, body):
+        if mode["name"] == "silent":
+            await asyncio.Event().wait()
+        if mode["name"] == "slow" or meter == "00000012":
+            await asyncio.sleep(12)
+        return JSONResponse(status_code=status, content=body)
+
+    @app.get("/v1/inquiries/{meter_number}")
+    async def inquiry(meter_number: str, paylink_reference: str = ""):
+        if mode["name"] == "refuse":
+            code = mode["value"]
+            return await deliver(
+                meter_number, ERRORS[code][0],
+                error_body(paylink_reference, code),
+            )
+
+        if meter_number not in CUSTOMERS:
+            code = "METER_NOT_FOUND"
+            return await deliver(
+                meter_number, ERRORS[code][0],
+                error_body(paylink_reference, code),
+            )
+
+        body = {
+            "paylink_reference": paylink_reference,
+            "meter_number": meter_number,
+            "customer_name": CUSTOMERS[meter_number],
+            "bill_amount": str(BILL_AMOUNT),
+            "currency": "EGP",
+            "status": "FOUND",
+        }
+        return await deliver(meter_number, 200, body)
+
+    @app.post("/v1/payments")
+    async def payment(request: Request):
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+
+        if not isinstance(data, dict):
+            data = {}
+
+        reference = data.get("paylink_reference")
+        meter = data.get("meter_number")
+        amount = data.get("amount")
+
+        if not isinstance(reference, str) or not reference:
+            code = "METER_NOT_FOUND"
+            return JSONResponse(
+                status_code=404, content=error_body(reference, code)
+            )
+
+        if reference in payments:
+            status, body = payments[reference]
+            return JSONResponse(status_code=status, content=body)
+
+        if mode["name"] == "refuse":
+            code = mode["value"]
+            status, body = ERRORS[code][0], error_body(reference, code)
+        elif not isinstance(meter, str) or meter not in CUSTOMERS:
+            code = "METER_NOT_FOUND"
+            status, body = ERRORS[code][0], error_body(reference, code)
+        elif meter in paid_meters:
+            code = "ALREADY_PAID"
+            status, body = ERRORS[code][0], error_body(reference, code)
+        elif not isinstance(amount, str) or not AMOUNT_PATTERN.fullmatch(amount):
+            code = "AMOUNT_MISMATCH"
+            status, body = ERRORS[code][0], error_body(reference, code)
+        elif Decimal(amount) != BILL_AMOUNT:
+            code = "AMOUNT_MISMATCH"
+            status, body = ERRORS[code][0], error_body(reference, code)
+        else:
+            status = 200
+            body = {
+                "paylink_reference": reference,
+                "biller_reference": f"ECO-{5001 + len(payments)}",
+                "amount": amount,
+                "currency": "EGP",
+                "status": "SUCCESS",
+                "paid_at": datetime.now(UTC).isoformat(timespec="seconds").replace(
+                    "+00:00", "Z"
+                ),
+            }
+            paid_meters.add(meter)
+
+        # Store the original outcome before slow/silent response behavior.
+        payments[reference] = (status, body)
+        return await deliver(meter, status, body)
+
+    @app.post("/control/mode")
+    async def set_mode(request: Request):
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+
+        if not isinstance(data, dict):
+            data = {}
+
+        name = data.get("mode")
+        value = data.get("value")
+        valid = (
+            (name == "normal" and "value" not in data)
+            or (name == "slow" and type(value) is int and value == 12000)
+            or (name == "refuse" and ("value" not in data or value in ERRORS))
+            or (name == "silent" and "value" not in data)
+        )
+        if not valid:
+            return JSONResponse(
+                status_code=400,
+                content={"error": {
+                    "code": "INVALID_CONTROL_MODE",
+                    "message": "Unsupported mode or invalid value.",
+                }},
+            )
+
+        mode["name"] = name
+        mode["value"] = (
+            value if name == "refuse" and value else
+            "SERVICE_UNAVAILABLE" if name == "refuse" else value
+        )
+        return {"mode": name, "value": mode["value"]}
+
+    @app.post("/control/reset")
+    async def reset_mode():
+        mode.update(name="normal", value=None)
+        return {"status": "RESET"}
+
+    return app
+
+
+app = create_app()
+
+if __name__ == "__main__":
+    uvicorn.run(app, host="0.0.0.0", port=9001)
