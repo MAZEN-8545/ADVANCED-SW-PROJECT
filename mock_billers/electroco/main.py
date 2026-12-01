@@ -43,14 +43,16 @@ def create_app():
         if mode["name"] == "refuse":
             code = mode["value"]
             return await deliver(
-                meter_number, ERRORS[code][0],
+                meter_number,
+                ERRORS[code][0],
                 error_body(paylink_reference, code),
             )
 
         if meter_number not in CUSTOMERS:
             code = "METER_NOT_FOUND"
             return await deliver(
-                meter_number, ERRORS[code][0],
+                meter_number,
+                ERRORS[code][0],
                 error_body(paylink_reference, code),
             )
 
@@ -80,9 +82,7 @@ def create_app():
 
         if not isinstance(reference, str) or not reference:
             code = "METER_NOT_FOUND"
-            return JSONResponse(
-                status_code=404, content=error_body(reference, code)
-            )
+            return JSONResponse(status_code=404, content=error_body(reference, code))
 
         if reference in payments:
             status, body = payments[reference]
@@ -111,9 +111,7 @@ def create_app():
                 "amount": amount,
                 "currency": "EGP",
                 "status": "SUCCESS",
-                "paid_at": datetime.now(UTC).isoformat(timespec="seconds").replace(
-                    "+00:00", "Z"
-                ),
+                "paid_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
             }
             paid_meters.add(meter)
 
@@ -142,16 +140,21 @@ def create_app():
         if not valid:
             return JSONResponse(
                 status_code=400,
-                content={"error": {
-                    "code": "INVALID_CONTROL_MODE",
-                    "message": "Unsupported mode or invalid value.",
-                }},
+                content={
+                    "error": {
+                        "code": "INVALID_CONTROL_MODE",
+                        "message": "Unsupported mode or invalid value.",
+                    }
+                },
             )
 
         mode["name"] = name
         mode["value"] = (
-            value if name == "refuse" and value else
-            "SERVICE_UNAVAILABLE" if name == "refuse" else value
+            value
+            if name == "refuse" and value
+            else "SERVICE_UNAVAILABLE"
+            if name == "refuse"
+            else value
         )
         return {"mode": name, "value": mode["value"]}
 
