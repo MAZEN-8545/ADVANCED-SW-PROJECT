@@ -1,7 +1,8 @@
+from xml.etree import ElementTree as ET
+
 import httpx
 import pytest
 import pytest_asyncio
-from xml.etree import ElementTree as ET
 
 from mock_billers.aquaco import main
 
