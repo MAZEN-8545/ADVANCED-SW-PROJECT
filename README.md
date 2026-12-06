@@ -11,7 +11,8 @@ docker compose up --build
 ```
 
 Then open http://localhost:8000/health and http://localhost:8000/docs.
-(The application skeleton is Mazen's Phase 1 task; until it is merged these commands will not start anything yet.)
+
+For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md).
 
 ## Layout
 

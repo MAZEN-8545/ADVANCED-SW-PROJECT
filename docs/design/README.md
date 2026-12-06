@@ -11,3 +11,9 @@
 | `Monolithic-architecture.puml` | High-level monolithic architecture (modules, shared database, external billers) | Mazen | Yasser |
 
 Names of classes, states and tables must match across all diagrams and the requirements pack.
+
+## Phase 2 — Payment Processing
+
+- [Architecture decisions](../adr/001-layered-modular-monolith.md): [module communication](../adr/002-module-communication.md) and [data ownership](../adr/003-data-ownership.md).
+- [Architecture analysis](payment-architecture-analysis.md) and [State/Command pattern notes and TDD evidence](payment-patterns.md).
+- [Payment API and owner integration contracts](../payment-api.md).
