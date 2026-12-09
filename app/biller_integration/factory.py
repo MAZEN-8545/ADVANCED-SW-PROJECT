@@ -16,8 +16,9 @@ def get_adapter(biller_code: str, config: dict) -> BillerAdapter:
 
     billers = config.get("billers")
     if not isinstance(billers, dict):
-        raise ValueError(f"Missing configuration for biller: {biller_code}")
-
+     raise ValueError(
+        f"Missing or invalid configuration for biller: {biller_code}"
+    )
     biller_config = billers.get(biller_code)
     if (
         not isinstance(biller_config, dict)
