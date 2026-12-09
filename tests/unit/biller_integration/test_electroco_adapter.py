@@ -11,6 +11,7 @@ from app.biller_integration.adapters.electroco import ElectroCoAdapter
 from app.biller_integration.base import BillerRequest, BillerStatus
 from mock_billers.electroco import main
 
+
 class RecordingTransport(httpx.AsyncBaseTransport):
     """Record payment requests and forward them to the mock."""
 
@@ -39,6 +40,7 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self.inner.aclose()
+
 
 @pytest_asyncio.fixture
 async def mock_client():

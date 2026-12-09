@@ -1,6 +1,3 @@
-
-from pathlib import Path
-
 import pytest
 
 from app.biller_integration.adapters.aquaco import AquaCoAdapter
@@ -41,11 +38,7 @@ def test_reads_timeout_from_config(config):
 
 
 def test_default_timeout_is_10_seconds():
-    config = {
-        "billers": {
-            "ELECTROCO": {"base_url": "http://electroco.test"}
-        }
-    }
+    config = {"billers": {"ELECTROCO": {"base_url": "http://electroco.test"}}}
 
     adapter = get_adapter("ELECTROCO", config)
     assert adapter.timeout_s == 10.0

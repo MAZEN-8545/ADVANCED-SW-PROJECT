@@ -1,13 +1,9 @@
-
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-
-DEFAULT_CONFIG_PATH = (
-    Path(__file__).resolve().parents[2] / "config" / "billers.yaml"
-)
+DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "billers.yaml"
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:

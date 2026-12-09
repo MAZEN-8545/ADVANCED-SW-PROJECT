@@ -15,7 +15,9 @@ REASONS = {
     "METER_NOT_FOUND": "The electricity meter number does not exist or is not registered.",
     "ALREADY_PAID": "This bill has already been paid.",
     "AMOUNT_MISMATCH": "The payment amount does not match the bill amount.",
-    "SERVICE_UNAVAILABLE": "The electricity service is currently unavailable. Please try again later.",
+   "SERVICE_UNAVAILABLE": (
+    "The electricity service is currently unavailable. Please try again later."
+),
 }
 
 
@@ -88,10 +90,7 @@ class ElectroCoAdapter(BillerAdapter):
             )
 
         # Successful payment
-        if (
-            data.get("status") == "SUCCESS"
-            and isinstance(data.get("biller_reference"), str)
-        ):
+        if data.get("status") == "SUCCESS" and isinstance(data.get("biller_reference"), str):
             return BillerResult(
                 payment_ref=payment_ref,
                 status=BillerStatus.SUCCESS,
@@ -108,11 +107,7 @@ class ElectroCoAdapter(BillerAdapter):
             reason = REASONS.get(code)
 
             if reason is None:
-                reason = (
-                    biller_message
-                    if isinstance(biller_message, str)
-                    else "Payment failed."
-                )
+                reason = biller_message if isinstance(biller_message, str) else "Payment failed."
 
             return BillerResult(
                 payment_ref=payment_ref,
