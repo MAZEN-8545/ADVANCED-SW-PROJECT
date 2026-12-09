@@ -15,9 +15,9 @@ REASONS = {
     "METER_NOT_FOUND": "The electricity meter number does not exist or is not registered.",
     "ALREADY_PAID": "This bill has already been paid.",
     "AMOUNT_MISMATCH": "The payment amount does not match the bill amount.",
-   "SERVICE_UNAVAILABLE": (
-    "The electricity service is currently unavailable. Please try again later."
-),
+    "SERVICE_UNAVAILABLE": (
+        "The electricity service is currently unavailable. Please try again later."
+    ),
 }
 
 
