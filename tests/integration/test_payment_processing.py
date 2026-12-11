@@ -8,7 +8,6 @@ from decimal import Decimal
 from random import Random
 from types import SimpleNamespace
 from uuid import UUID, uuid4
-from xml.etree import ElementTree
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -16,6 +15,8 @@ from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
+from app.biller_integration.adapters.aquaco import AquaCoAdapter
+from app.biller_integration.adapters.electroco import ElectroCoAdapter
 from app.biller_integration.base import BillerResult, BillerStatus
 from app.main import create_app
 from app.payment_processing.config import PaymentRules
@@ -386,9 +387,9 @@ async def test_hard_case_2_electroco_12_second_payment_is_unknown(
     payment_env, payment_client, monkeypatch
 ):
     env = payment_env
-    async with AsyncClient(
-        transport=ASGITransport(app=electroco_app()), base_url="http://mock"
-    ) as mock:
+    transport = ASGITransport(app=electroco_app())
+    adapter = ElectroCoAdapter("http://mock", transport=transport)
+    async with AsyncClient(transport=transport, base_url="http://mock") as mock:
 
         async def electroco_inquire(service):
             response = await mock.get(f"/v1/inquiries/{service.customer_identifier}")
@@ -398,16 +399,7 @@ async def test_hard_case_2_electroco_12_second_payment_is_unknown(
             assert balance(env) == (Decimal("47.50"), Decimal("352.50"))
             control = await mock.post("/control/mode", json={"mode": "slow", "value": 12000})
             assert control.is_success
-            response = await mock.post(
-                "/v1/payments",
-                json={
-                    "paylink_reference": request.payment_ref,
-                    "meter_number": request.customer_identifier,
-                    "amount": str(request.amount),
-                },
-            )
-            response.raise_for_status()
-            return BillerResult(request.payment_ref, SUCCESS, response.json()["biller_reference"])
+            return await adapter.pay(request)
 
         monkeypatch.setattr(env.biller, "inquire", electroco_inquire)
         monkeypatch.setattr(env.biller, "pay", electroco_pay)
@@ -476,11 +468,11 @@ async def test_refusal_then_release_is_auditable_and_notifications_retry(
     env.biller.amount = Decimal("240.00")
     env.ports.notifications_down = True
 
+    transport = ASGITransport(app=aquaco_app(normal_delay=0))
+    adapter = AquaCoAdapter("http://mock", transport=transport)
     async with (
         payment_client as client,
-        AsyncClient(
-            transport=ASGITransport(app=aquaco_app(normal_delay=0)), base_url="http://mock"
-        ) as mock,
+        AsyncClient(transport=transport, base_url="http://mock") as mock,
     ):
 
         async def aquaco_pay(_code, request):
@@ -492,30 +484,13 @@ async def test_refusal_then_release_is_auditable_and_notifications_retry(
                 },
             )
             assert control.is_success
-            response = await mock.post(
-                "/soap/payment",
-                content=f"""
-                <PaymentRequest>
-                  <PayLinkReference>{request.payment_ref}</PayLinkReference>
-                  <WaterMeterNo>87654321</WaterMeterNo>
-                  <PaidValue>{request.amount}</PaidValue>
-                </PaymentRequest>
-            """,
-            )
-            assert response.status_code == 422
-            payload = ElementTree.fromstring(response.content)
-            return BillerResult(
-                request.payment_ref,
-                FAILED,
-                error_code=payload.findtext("ErrorCode"),
-                reason=payload.findtext("Message"),
-            )
+            return await adapter.pay(request)
 
         monkeypatch.setattr(env.biller, "pay", aquaco_pay)
-        inquiry = (await quote(client, service="aquaco")).json()["reference"]
-        payment = (await pay(client, inquiry)).json()
+        inquiry = await quote(client, service="aquaco", fields={"number": "87654321"})
+        payment = (await pay(client, inquiry.json()["reference"])).json()
         assert payment["status"] == "Refunded"
-        assert payment["reason"] == "Paid value cannot exceed the bill amount."
+        assert payment["reason"] == "The payment amount exceeds the bill amount."
         reference = payment["reference"]
         path = f"/api/support/payments/{reference}"
         assert (await client.get(path, headers=auth("customer"))).status_code == 403
