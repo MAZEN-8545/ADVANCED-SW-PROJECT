@@ -1,19 +1,23 @@
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.payment_processing import PaymentError, PaymentService
+from app.payment_processing.api import payment_error_handler
+from app.payment_processing.api import router as payment_router
+from app.payment_processing.retries import PaymentWorker
 from app.shared.config import get_settings
 from app.shared.db import get_session
 
 settings = get_settings()
-app = FastAPI(title=settings.app_name, version=settings.app_version)
 
 DbSession = Annotated[Session, Depends(get_session)]
 
 
-@app.get("/health", tags=["system"])
 def health(response: Response, session: DbSession) -> dict:
     """Liveness and database check. Used by Docker and CI/CD health checks."""
     try:
@@ -27,3 +31,28 @@ def health(response: Response, session: DbSession) -> dict:
         "database": db,
         "version": settings.app_version,
     }
+
+
+def create_app(payment_service: PaymentService | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if payment_service is None:
+            yield
+            return
+        task = asyncio.create_task(PaymentWorker(payment_service).run())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
+    application.state.payment_service = payment_service
+    application.get("/health", tags=["system"])(health)
+    application.add_exception_handler(PaymentError, payment_error_handler)
+    application.include_router(payment_router)
+    return application
+
+
+app = create_app()
