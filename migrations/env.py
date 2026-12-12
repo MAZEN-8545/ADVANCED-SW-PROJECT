@@ -3,13 +3,13 @@
 from alembic import context
 from sqlalchemy import create_engine, pool
 
-from app.payment_processing import models  # noqa: F401
-from app.accounts_wallet import models  # noqa: F401
+from app.accounts_wallet import models as wallet_models  # noqa: F401
+from app.payment_processing import models as payment_models  # noqa: F401
 from app.shared.config import get_settings
 from app.shared.db import Base
 
 # Phase 2: each module imports its models here so autogenerate can see them, e.g.
-# from app.accounts_wallet import models  # noqa: F401
+# from app.accounts_wallet import models as wallet_models  # noqa: F401
 
 config = context.config
 target_metadata = Base.metadata
