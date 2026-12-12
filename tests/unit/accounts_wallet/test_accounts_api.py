@@ -66,7 +66,7 @@ def test_create_customer_returns_201_and_creates_account_with_empty_wallet(api_e
         account = session.scalar(select(Account))
         wallet = session.scalar(select(Wallet))
         assert account is not None
-        assert account.id == body["id"]
+        assert str(account.id) == body["id"]
         assert wallet is not None
         assert wallet.account_id == account.id
         assert wallet.currency == "EGP"
