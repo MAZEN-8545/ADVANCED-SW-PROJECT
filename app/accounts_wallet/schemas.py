@@ -100,6 +100,13 @@ class CardTopUpRequest(BaseModel):
     ]
 
 
+class AgentTopUpRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_phone_number: PhoneNumber
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+
+
 class TopUpResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

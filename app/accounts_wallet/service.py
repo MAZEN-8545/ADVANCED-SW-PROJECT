@@ -471,6 +471,111 @@ class WalletService:
 
         return top_up
 
+    def top_up_by_agent_cash(
+        self,
+        agent_account_id: uuid.UUID,
+        *,
+        customer_phone_number: str,
+        amount: Decimal,
+        idempotency_key: str,
+    ) -> WalletTopUp:
+        """Move cash from an agent wallet to a customer wallet in one transaction (US-06).
+
+        Both wallet rows are locked in UUID order so concurrent agent top-ups cannot
+        overdraw the agent or deadlock each other. The idempotency row is scoped to the
+        credited customer wallet and records the initiating agent in its fingerprint.
+        """
+        amount = _positive_amount(amount)
+        key = _idempotency_key(idempotency_key)
+        phone_number = customer_phone_number.strip()
+
+        agent = find_account(self._session, agent_account_id)
+        customer = self._session.scalar(
+            select(Account).where(
+                Account.phone_number == phone_number,
+                Account.kind == AccountKind.CUSTOMER,
+            )
+        )
+        if customer is None:
+            raise AccountNotFoundError("customer account not found")
+
+        customer_wallet = self.wallet_for_account(customer.id)
+        fingerprint = _top_up_fingerprint(
+            TopUpMethod.AGENT_CASH,
+            amount,
+            f"{agent.id}:{customer.id}",
+        )
+        existing = self._session.scalar(
+            select(WalletTopUp).where(
+                WalletTopUp.wallet_id == customer_wallet.id,
+                WalletTopUp.idempotency_key == key,
+            )
+        )
+        if existing is not None:
+            return _replay_top_up(existing, fingerprint)
+
+        ensure_account_can_top_up(agent)
+        ensure_account_can_top_up(customer)
+
+        agent_wallet = self.wallet_for_account(agent.id)
+        for wallet_id in sorted({agent_wallet.id, customer_wallet.id}, key=str):
+            self._lock_wallet(wallet_id)
+
+        agent_balances = self.balances(agent_wallet.id)
+        if agent_balances.available < amount:
+            raise InsufficientFundsError(
+                f"agent wallet has {agent_balances.available} available, " f"cannot top up {amount}"
+            )
+
+        reference = f"topup-{uuid.uuid4().hex}"
+        credit = LedgerEntry(
+            id=uuid.uuid4(),
+            wallet_id=customer_wallet.id,
+            type=LedgerEntryType.TOP_UP,
+            available_delta=amount,
+            held_delta=Decimal("0.00"),
+            reference=reference,
+            description="Agent cash top-up",
+        )
+        debit = LedgerEntry(
+            id=uuid.uuid4(),
+            wallet_id=agent_wallet.id,
+            type=LedgerEntryType.TOP_UP,
+            available_delta=-amount,
+            held_delta=Decimal("0.00"),
+            reference=reference,
+            description="Agent cash top-up debit",
+        )
+        top_up = WalletTopUp(
+            wallet_id=customer_wallet.id,
+            initiated_by_id=agent.id,
+            amount=amount,
+            method=TopUpMethod.AGENT_CASH,
+            status=TopUpStatus.COMPLETED,
+            reference=reference,
+            idempotency_key=key,
+            request_fingerprint=fingerprint,
+            ledger_entry_id=credit.id,
+            resolved_at=datetime.now(UTC),
+        )
+
+        try:
+            with self._session.begin_nested():
+                self._session.add_all([top_up, credit, debit])
+                self._session.flush()
+        except IntegrityError as error:
+            existing = self._session.scalar(
+                select(WalletTopUp).where(
+                    WalletTopUp.wallet_id == customer_wallet.id,
+                    WalletTopUp.idempotency_key == key,
+                )
+            )
+            if existing is None:
+                raise
+            return _replay_top_up(existing, fingerprint, error)
+
+        return top_up
+
     def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
         wallet = self._session.scalar(
             select(Wallet).where(Wallet.id == wallet_id).with_for_update()

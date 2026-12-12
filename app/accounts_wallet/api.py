@@ -24,6 +24,7 @@ from app.accounts_wallet.schemas import (
     AccountResponse,
     AgentCreate,
     AgentResponse,
+    AgentTopUpRequest,
     CardTopUpRequest,
     CustomerCreate,
     TopUpResponse,
@@ -93,9 +94,16 @@ def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Princ
     return principal
 
 
+def agent_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role != "agent":
+        raise HTTPException(403, "agent role required")
+    return principal
+
+
 Caller = Annotated[Principal, Depends(get_principal)]
 Payer = Annotated[Principal, Depends(payer_only)]
 Admin = Annotated[Principal, Depends(admin_only)]
+AgentPayer = Annotated[Principal, Depends(agent_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]
@@ -189,4 +197,22 @@ def top_up_with_card(
                 "status": top_up.status.value,
             },
         )
+    return top_up
+
+
+@router.post("/wallet/top-ups/agent", response_model=TopUpResponse, status_code=201)
+def top_up_with_agent_cash(
+    body: AgentTopUpRequest,
+    caller: AgentPayer,
+    session: SessionDep,
+    idempotency_key: IdempotencyKey,
+):
+    service = WalletService(session)
+    top_up = service.top_up_by_agent_cash(
+        caller.account_id,
+        customer_phone_number=body.customer_phone_number,
+        amount=body.amount,
+        idempotency_key=idempotency_key,
+    )
+    session.commit()
     return top_up
