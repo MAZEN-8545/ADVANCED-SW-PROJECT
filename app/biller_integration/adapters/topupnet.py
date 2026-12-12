@@ -1,4 +1,3 @@
-
 import logging
 
 import httpx
@@ -15,9 +14,7 @@ logger = logging.getLogger(__name__)
 REASONS = {
     "INVALID_PHONE": "The supplied mobile phone number is invalid.",
     "INVALID_AMOUNT": "The recharge amount is invalid or unsupported.",
-    "SERVICE_UNAVAILABLE": (
-        "TopUpNet is currently unavailable. Please try again later."
-    ),
+    "SERVICE_UNAVAILABLE": ("TopUpNet is currently unavailable. Please try again later."),
 }
 
 
@@ -74,10 +71,7 @@ class TopUpNetAdapter(BillerAdapter):
         if not isinstance(data, dict):
             return self._unknown(request.payment_ref)
 
-        if (
-            data.get("status") == "ACCEPTED"
-            and isinstance(data.get("biller_reference"), str)
-        ):
+        if data.get("status") == "ACCEPTED" and isinstance(data.get("biller_reference"), str):
             return BillerResult(
                 payment_ref=request.payment_ref,
                 status=BillerStatus.PENDING,
