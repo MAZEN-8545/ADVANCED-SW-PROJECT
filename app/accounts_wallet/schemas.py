@@ -1,11 +1,18 @@
 """Pydantic request and response schemas for Accounts & Wallet HTTP APIs."""
 
+from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
-from app.accounts_wallet.models import AccountKind, AccountStatus, VerificationLevel
+from app.accounts_wallet.models import (
+    AccountKind,
+    AccountStatus,
+    LedgerEntryType,
+    VerificationLevel,
+)
 
 PhoneNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -32,3 +39,28 @@ class AccountResponse(BaseModel):
     email: str | None
     status: AccountStatus
     verification_level: VerificationLevel | None
+
+
+class WalletBalanceResponse(BaseModel):
+    available: Decimal
+    held: Decimal
+    currency: str
+
+
+class LedgerEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    type: LedgerEntryType
+    available_delta: Decimal
+    held_delta: Decimal
+    reference: str | None
+    description: str
+    created_at: datetime
+
+
+class WalletTransactionsPage(BaseModel):
+    items: list[LedgerEntryResponse]
+    total: int
+    limit: int
+    offset: int

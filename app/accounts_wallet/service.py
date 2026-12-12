@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountNotFoundError,
     DuplicateHoldError,
     HoldAmountMismatchError,
     HoldNotFoundError,
@@ -82,11 +83,25 @@ def register_customer(
     return customer, wallet
 
 
+def find_account(session: Session, account_id: uuid.UUID) -> Account:
+    """Return one account or raise the domain's not-found error."""
+    account = session.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("account not found")
+    return account
+
+
 class WalletService:
     """Ledger-backed wallet operations for one caller-owned session."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def wallet_for_account(self, account_id: uuid.UUID) -> Wallet:
+        wallet = self._session.scalar(select(Wallet).where(Wallet.account_id == account_id))
+        if wallet is None:
+            raise WalletNotFoundError("wallet not found")
+        return wallet
 
     def balances(self, wallet_id: uuid.UUID) -> WalletBalances:
         available = self._session.scalar(
@@ -257,6 +272,24 @@ class WalletService:
                 .order_by(LedgerEntry.created_at, LedgerEntry.id)
             )
         )
+
+    def history_page(
+        self, wallet_id: uuid.UUID, *, limit: int, offset: int
+    ) -> tuple[list[LedgerEntry], int]:
+        """Return one wallet's newest ledger entries plus the total row count."""
+        total = self._session.scalar(
+            select(func.count()).select_from(LedgerEntry).where(LedgerEntry.wallet_id == wallet_id)
+        )
+        items = list(
+            self._session.scalars(
+                select(LedgerEntry)
+                .where(LedgerEntry.wallet_id == wallet_id)
+                .order_by(LedgerEntry.created_at.desc(), LedgerEntry.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+        )
+        return items, int(total or 0)
 
     def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
         wallet = self._session.scalar(
