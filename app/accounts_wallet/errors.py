@@ -9,6 +9,10 @@ class WalletNotFoundError(WalletError):
     pass
 
 
+class PhoneAlreadyRegisteredError(WalletError):
+    """The phone number already belongs to an account."""
+
+
 class InvalidAmountError(WalletError):
     pass
 

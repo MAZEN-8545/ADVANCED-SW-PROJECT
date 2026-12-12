@@ -6,6 +6,9 @@ from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.accounts_wallet.api import router as accounts_router
+from app.accounts_wallet.api import wallet_error_handler
+from app.accounts_wallet.errors import WalletError
 from app.payment_processing import PaymentError, PaymentService
 from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
@@ -51,7 +54,9 @@ def create_app(payment_service: PaymentService | None = None) -> FastAPI:
     application.state.payment_service = payment_service
     application.get("/health", tags=["system"])(health)
     application.add_exception_handler(PaymentError, payment_error_handler)
+    application.add_exception_handler(WalletError, wallet_error_handler)
     application.include_router(payment_router)
+    application.include_router(accounts_router)
     return application
 
 

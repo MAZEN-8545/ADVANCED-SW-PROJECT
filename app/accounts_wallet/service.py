@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
@@ -20,9 +21,11 @@ from app.accounts_wallet.errors import (
     InsufficientFundsError,
     InvalidAmountError,
     InvalidReferenceError,
+    PhoneAlreadyRegisteredError,
     WalletNotFoundError,
 )
 from app.accounts_wallet.models import (
+    Account,
     AccountKind,
     Customer,
     FundsHold,
@@ -49,9 +52,15 @@ def register_customer(
 ) -> tuple[Customer, Wallet]:
     """Create a customer and the matching empty EGP wallet.
 
-    The phone number is unique at database level. Duplicate handling is added with its own
-    test and user-facing error; this function currently implements only the happy path.
+    A phone number belongs to at most one account. The database unique constraint remains
+    the final guard; the pre-check gives the API a stable domain error and the caught
+    IntegrityError covers a concurrent registration of the same number.
     """
+    phone_number = phone_number.strip()
+    existing = session.scalar(select(Account.id).where(Account.phone_number == phone_number))
+    if existing is not None:
+        raise PhoneAlreadyRegisteredError("phone already registered")
+
     customer = Customer(
         kind=AccountKind.CUSTOMER,
         display_name=display_name,
@@ -60,7 +69,11 @@ def register_customer(
         verification_level=VerificationLevel.BASIC,
     )
     session.add(customer)
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError as error:
+        # Never roll back a caller-owned session; the request boundary owns that.
+        raise PhoneAlreadyRegisteredError("phone already registered") from error
 
     wallet = Wallet(account_id=customer.id, currency="EGP")
     session.add(wallet)
