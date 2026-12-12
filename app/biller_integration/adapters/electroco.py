@@ -1,4 +1,6 @@
+import json
 import logging
+from decimal import Decimal
 
 import httpx
 
@@ -22,21 +24,54 @@ REASONS = {
 
 
 class ElectroCoAdapter(BillerAdapter):
-    """Adapter for ElectroCo REST API v1."""
+    """Adapter for ElectroCo REST API v1 and v2."""
 
     def __init__(
         self,
         base_url: str,
         timeout_s: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        api_version: str = "v1",
+        signature: str | None = None,
     ) -> None:
         super().__init__(timeout_s)
+
+        if api_version not in {"v1", "v2"}:
+            raise ValueError(f"Unsupported ElectroCo API version: {api_version}")
+
         self.base_url = base_url.rstrip("/")
         self.transport = transport
+        self.api_version = api_version
+        self.signature = signature
+
+    def _signature(self, body: bytes) -> str:
+        """Return the configured signature placeholder.
+
+        The body is provided so a future signing algorithm can use
+        the exact bytes sent to ElectroCo.
+        """
+        return self.signature or ""
+
+    @staticmethod
+    def _to_piasters(amount: Decimal) -> int:
+        """Convert EGP to piasters without rounding."""
+        piasters = amount * Decimal("100")
+
+        if piasters != piasters.to_integral_value():
+            raise ValueError("Amount has sub-piaster precision.")
+
+        return int(piasters)
 
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Send a payment request to ElectroCo."""
 
+        if self.api_version == "v1":
+            return await self._pay_v1(request)
+
+        return await self._pay_v2(request)
+
+    async def _pay_v1(self, request: BillerRequest) -> BillerResult:
+        """Send a v1 payment request."""
         payload = {
             "paylink_reference": request.payment_ref,
             "meter_number": request.customer_identifier,
@@ -52,24 +87,54 @@ class ElectroCoAdapter(BillerAdapter):
                 json=payload,
             )
 
+        return self._parse_response(request.payment_ref, response)
+
+    async def _pay_v2(self, request: BillerRequest) -> BillerResult:
+        """Send a v2 payment request with a signature header."""
+        payload = {
+            "client_reference": request.payment_ref,
+            "meter_id": request.customer_identifier,
+            "amount_piasters": self._to_piasters(request.amount),
+        }
+
+        body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        signature = self._signature(body)
+
+        async with httpx.AsyncClient(
+            timeout=None,
+            transport=self.transport,
+        ) as client:
+            response = await client.post(
+                f"{self.base_url}/v2/payments",
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Signature": signature,
+                },
+            )
+
+        return self._parse_response(request.payment_ref, response)
+
+    def _parse_response(
+        self,
+        payment_ref: str,
+        response: httpx.Response,
+    ) -> BillerResult:
+        """Parse and translate an ElectroCo response."""
         try:
             data = response.json()
         except ValueError:
             logger.warning(
                 "ElectroCo returned a non-JSON response: payment_ref=%s",
-                request.payment_ref,
+                payment_ref,
             )
-            return self._unknown(
-                request.payment_ref,
-                "Invalid ElectroCo response.",
-            )
+            return self._unknown(payment_ref, "Invalid ElectroCo response.")
 
-        return self._translate_response(request.payment_ref, data)
+        return self._translate_response(payment_ref, data)
 
     @staticmethod
     def _unknown(payment_ref: str, reason: str) -> BillerResult:
         """Build an UNKNOWN result."""
-
         return BillerResult(
             payment_ref=payment_ref,
             status=BillerStatus.UNKNOWN,
@@ -82,14 +147,12 @@ class ElectroCoAdapter(BillerAdapter):
         data: object,
     ) -> BillerResult:
         """Translate ElectroCo responses into standardized results."""
-
         if not isinstance(data, dict):
             return ElectroCoAdapter._unknown(
                 payment_ref,
                 "Unrecognized ElectroCo response.",
             )
 
-        # Successful payment
         if data.get("status") == "SUCCESS" and isinstance(data.get("biller_reference"), str):
             return BillerResult(
                 payment_ref=payment_ref,
@@ -97,7 +160,6 @@ class ElectroCoAdapter(BillerAdapter):
                 biller_ref=data["biller_reference"],
             )
 
-        # Failed payment
         error = data.get("error")
 
         if isinstance(error, dict) and isinstance(error.get("code"), str):
@@ -116,7 +178,6 @@ class ElectroCoAdapter(BillerAdapter):
                 reason=reason,
             )
 
-        # Unknown or unexpected response
         return ElectroCoAdapter._unknown(
             payment_ref,
             "Unrecognized ElectroCo response.",

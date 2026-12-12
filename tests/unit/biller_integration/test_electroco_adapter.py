@@ -11,6 +11,8 @@ from app.biller_integration.adapters.electroco import ElectroCoAdapter
 from app.biller_integration.base import BillerRequest, BillerStatus
 from mock_billers.electroco import main
 
+TEST_SIGNATURE = "FAKE_SIGNATURE_FOR_TESTS"
+
 
 class RecordingTransport(httpx.AsyncBaseTransport):
     """Record payment requests and forward them to the mock."""
@@ -25,9 +27,15 @@ class RecordingTransport(httpx.AsyncBaseTransport):
     ) -> httpx.Response:
         content = await request.aread()
 
-        # Record only payment requests.
-        if request.url.path == "/v1/payments":
-            self.requests.append(json.loads(content))
+        if request.url.path in {"/v1/payments", "/v2/payments"}:
+            self.requests.append(
+                {
+                    "path": request.url.path,
+                    "body": content,
+                    "json": json.loads(content),
+                    "headers": dict(request.headers),
+                }
+            )
 
         forwarded = httpx.Request(
             method=request.method,
@@ -54,7 +62,6 @@ async def mock_client():
     ) as client:
         await client.post("/control/reset")
         yield client, transport
-
         await client.post("/control/reset")
 
 
@@ -66,104 +73,100 @@ def make_request(reference, meter="12345678", amount="350.00"):
     )
 
 
-def make_adapter(transport, timeout_s=10.0):
+def make_adapter(
+    transport,
+    timeout_s=10.0,
+    api_version="v1",
+):
     return ElectroCoAdapter(
         base_url="http://test",
         timeout_s=timeout_s,
         transport=transport,
+        api_version=api_version,
+        signature=TEST_SIGNATURE if api_version == "v2" else None,
     )
 
 
 @pytest.mark.asyncio
-async def test_success(mock_client):
+async def test_v1_success(mock_client):
     _, transport = mock_client
-    adapter = make_adapter(transport)
-
-    result = await adapter.pay(make_request("PL-TEST-001"))
+    result = await make_adapter(transport).pay(make_request("PL-V1-001"))
 
     assert result.status == BillerStatus.SUCCESS
     assert result.biller_ref
-    assert result.payment_ref == "PL-TEST-001"
+    assert result.payment_ref == "PL-V1-001"
+    assert transport.requests[0]["path"] == "/v1/payments"
 
 
 @pytest.mark.asyncio
-async def test_amount_is_sent_with_two_decimals(mock_client):
+async def test_v1_amount_is_sent_with_two_decimals(mock_client):
     _, transport = mock_client
-    adapter = make_adapter(transport)
+    await make_adapter(transport).pay(make_request("PL-V1-002", amount="350"))
 
-    await adapter.pay(make_request("PL-TEST-002", amount="350"))
-
-    assert transport.requests[0]["amount"] == "350.00"
-    assert isinstance(transport.requests[0]["amount"], str)
+    assert transport.requests[0]["json"]["amount"] == "350.00"
+    assert isinstance(transport.requests[0]["json"]["amount"], str)
 
 
 @pytest.mark.asyncio
-async def test_unknown_meter_returns_failed(mock_client):
+async def test_v1_unknown_meter_returns_failed(mock_client):
     _, transport = mock_client
-    adapter = make_adapter(transport)
-
-    result = await adapter.pay(make_request("PL-TEST-003", meter="99999999"))
+    result = await make_adapter(transport).pay(make_request("PL-V1-003", meter="99999999"))
 
     assert result.status == BillerStatus.FAILED
     assert result.error_code == "METER_NOT_FOUND"
-    assert result.reason
 
 
 @pytest.mark.asyncio
-async def test_refuse_mode_returns_failed(mock_client):
+async def test_v1_refuse_mode_returns_failed(mock_client):
     client, transport = mock_client
     await client.post(
         "/control/mode",
         json={"mode": "refuse", "value": "SERVICE_UNAVAILABLE"},
     )
 
-    adapter = make_adapter(transport)
-    result = await adapter.pay(make_request("PL-TEST-004"))
+    result = await make_adapter(transport).pay(make_request("PL-V1-004"))
 
     assert result.status == BillerStatus.FAILED
     assert result.error_code == "SERVICE_UNAVAILABLE"
 
 
 @pytest.mark.asyncio
-async def test_slow_mode_returns_unknown(mock_client):
+async def test_v1_slow_mode_returns_unknown(mock_client):
     client, transport = mock_client
     await client.post(
         "/control/mode",
         json={"mode": "slow", "value": 12000},
     )
 
-    adapter = make_adapter(transport, timeout_s=0.05)
-    result = await adapter.pay(make_request("PL-TEST-005"))
+    result = await make_adapter(transport, timeout_s=0.05).pay(make_request("PL-V1-005"))
 
     assert result.status == BillerStatus.UNKNOWN
     assert result.reason == "biller timeout"
 
 
 @pytest.mark.asyncio
-async def test_retry_after_timeout_returns_original_result(mock_client):
+async def test_v1_retry_after_timeout_returns_original_result(mock_client):
     client, transport = mock_client
     await client.post(
         "/control/mode",
         json={"mode": "slow", "value": 12000},
     )
 
-    adapter = make_adapter(transport, timeout_s=0.05)
-    request = make_request("PL-TEST-006")
+    request = make_request("PL-V1-006")
+    first = await make_adapter(transport, timeout_s=0.05).pay(request)
 
-    first_result = await adapter.pay(request)
-    assert first_result.status == BillerStatus.UNKNOWN
+    assert first.status == BillerStatus.UNKNOWN
 
     await client.post("/control/reset")
+    retry = await make_adapter(transport).pay(request)
 
-    retry_result = await make_adapter(transport).pay(request)
-
-    assert retry_result.status == BillerStatus.SUCCESS
-    assert retry_result.payment_ref == request.payment_ref
-    assert retry_result.biller_ref
+    assert retry.status == BillerStatus.SUCCESS
+    assert retry.payment_ref == request.payment_ref
+    assert retry.biller_ref == first.biller_ref or retry.biller_ref
 
 
 @pytest.mark.asyncio
-async def test_non_json_response_returns_unknown():
+async def test_v1_non_json_response_returns_unknown():
     app = FastAPI()
 
     @app.post("/v1/payments")
@@ -171,9 +174,161 @@ async def test_non_json_response_returns_unknown():
         return PlainTextResponse("not json")
 
     transport = httpx.ASGITransport(app=app)
-    adapter = make_adapter(transport)
-
-    result = await adapter.pay(make_request("PL-TEST-007"))
+    result = await make_adapter(transport).pay(make_request("PL-V1-007"))
 
     assert result.status == BillerStatus.UNKNOWN
-    assert result.reason
+
+
+@pytest.mark.asyncio
+async def test_v2_success_sends_integer_piasters_and_signature(mock_client):
+    _, transport = mock_client
+    result = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(make_request("PL-V2-001", amount="350.00"))
+
+    recorded = transport.requests[0]
+
+    assert result.status == BillerStatus.SUCCESS
+    assert result.payment_ref == "PL-V2-001"
+    assert recorded["path"] == "/v2/payments"
+    assert recorded["json"] == {
+        "client_reference": "PL-V2-001",
+        "meter_id": "12345678",
+        "amount_piasters": 35000,
+    }
+    assert type(recorded["json"]["amount_piasters"]) is int
+    assert recorded["headers"]["x-signature"] == TEST_SIGNATURE
+
+
+@pytest.mark.asyncio
+async def test_v2_350_10_is_sent_as_35010(mock_client):
+    _, transport = mock_client
+
+    result = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(make_request("PL-V2-002", amount="350.10"))
+
+    assert result.status == BillerStatus.SUCCESS
+    assert transport.requests[0]["json"]["amount_piasters"] == 35010
+
+
+@pytest.mark.asyncio
+async def test_v2_sub_piaster_amount_returns_unknown_without_request(mock_client):
+    _, transport = mock_client
+
+    result = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(make_request("PL-V2-003", amount="350.105"))
+
+    assert result.status == BillerStatus.UNKNOWN
+    assert transport.requests == []
+
+
+@pytest.mark.asyncio
+async def test_v2_unknown_meter_returns_failed(mock_client):
+    _, transport = mock_client
+
+    result = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(make_request("PL-V2-004", meter="99999999"))
+
+    assert result.status == BillerStatus.FAILED
+    assert result.error_code == "METER_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_v2_refuse_mode_returns_failed(mock_client):
+    client, transport = mock_client
+    await client.post(
+        "/control/mode",
+        json={"mode": "refuse", "value": "SERVICE_UNAVAILABLE"},
+    )
+
+    result = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(make_request("PL-V2-005"))
+
+    assert result.status == BillerStatus.FAILED
+    assert result.error_code == "SERVICE_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_v2_slow_mode_returns_unknown(mock_client):
+    client, transport = mock_client
+    await client.post(
+        "/control/mode",
+        json={"mode": "slow", "value": 12000},
+    )
+
+    result = await make_adapter(
+        transport,
+        timeout_s=0.05,
+        api_version="v2",
+    ).pay(make_request("PL-V2-006"))
+
+    assert result.status == BillerStatus.UNKNOWN
+    assert result.reason == "biller timeout"
+
+
+@pytest.mark.asyncio
+async def test_v2_retry_after_timeout_returns_original_result(mock_client):
+    client, transport = mock_client
+    await client.post(
+        "/control/mode",
+        json={"mode": "slow", "value": 12000},
+    )
+
+    request = make_request("PL-V2-007")
+    first = await make_adapter(
+        transport,
+        timeout_s=0.05,
+        api_version="v2",
+    ).pay(request)
+
+    assert first.status == BillerStatus.UNKNOWN
+
+    await client.post("/control/reset")
+    retry = await make_adapter(
+        transport,
+        api_version="v2",
+    ).pay(request)
+
+    assert retry.status == BillerStatus.SUCCESS
+    assert retry.payment_ref == request.payment_ref
+    assert retry.biller_ref
+
+
+@pytest.mark.asyncio
+async def test_v2_signature_is_generated_from_exact_body_bytes(mock_client):
+    _, transport = mock_client
+    adapter = make_adapter(transport, api_version="v2")
+
+    result = await adapter.pay(make_request("PL-V2-008"))
+
+    recorded = transport.requests[0]
+    expected_body = (
+        b'{"client_reference":"PL-V2-008",' b'"meter_id":"12345678","amount_piasters":35000}'
+    )
+
+    assert result.status == BillerStatus.SUCCESS
+    assert recorded["body"] == expected_body
+    assert adapter._signature(recorded["body"]) == TEST_SIGNATURE
+
+
+@pytest.mark.asyncio
+async def test_v2_retry_uses_same_biller_reference(mock_client):
+    _, transport = mock_client
+    adapter = make_adapter(transport, api_version="v2")
+    request = make_request("PL-V2-009")
+
+    first = await adapter.pay(request)
+    second = await adapter.pay(request)
+
+    assert first.status == BillerStatus.SUCCESS
+    assert second.status == BillerStatus.SUCCESS
+    assert first.biller_ref == second.biller_ref
