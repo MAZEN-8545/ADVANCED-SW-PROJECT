@@ -77,7 +77,7 @@ def test_migration_0005_upgrade_is_additive_only():
     calls = _upgrade_calls(path)
 
     methods = {method for method, _, _ in calls}
-    assert methods <= {"add_column", "create_table", "create_index"}
+    assert methods <= {"add_column", "create_table", "create_index", "create_check_constraint"}
     assert not any(method.startswith(("drop_", "alter_")) for method in methods)
 
     added_columns = {(table, column) for method, table, column in calls if method == "add_column"}
@@ -89,3 +89,8 @@ def test_migration_0005_upgrade_is_additive_only():
 
     created_tables = {table for method, table, _ in calls if method == "create_table"}
     assert created_tables == {"wallet_top_ups"}
+
+    check_constraints = {
+        (name, table) for method, name, table in calls if method == "create_check_constraint"
+    }
+    assert check_constraints == {("ck_accounts_agent_shop_details", "accounts")}
