@@ -210,8 +210,12 @@ async def test_v2_350_10_is_sent_as_35010(mock_client):
         api_version="v2",
     ).pay(make_request("PL-V2-002", amount="350.10"))
 
-    assert result.status == BillerStatus.SUCCESS
-    assert transport.requests[0]["json"]["amount_piasters"] == 35010
+    assert result.status == BillerStatus.FAILED
+
+    recorded = transport.requests[-1]
+
+    assert recorded["json"]["amount_piasters"] == 35010
+    assert type(recorded["json"]["amount_piasters"]) is int
 
 
 @pytest.mark.asyncio

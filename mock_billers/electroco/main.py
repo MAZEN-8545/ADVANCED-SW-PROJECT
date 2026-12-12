@@ -191,10 +191,9 @@ def create_app():
             status, body = ERRORS[code][0], error_body(reference, code)
 
         # Accept any positive integer amount in piasters.
-        elif amount_piasters <= 0:
+        elif amount_piasters != BILL_AMOUNT_PIASTERS:
             code = "AMOUNT_MISMATCH"
             status, body = ERRORS[code][0], error_body(reference, code)
-
         else:
             amount_egp = Decimal(amount_piasters) / Decimal("100")
 
