@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.accounts_wallet import models  # noqa: F401  (register wallet tables)
-from app.accounts_wallet.models import LedgerEntry, LedgerEntryType
+from app.accounts_wallet.models import AccountStatus, LedgerEntry, LedgerEntryType
 from app.accounts_wallet.service import register_customer
 from app.main import create_app
 from app.payment_processing.contracts import Principal
@@ -328,3 +328,19 @@ def test_wallet_transactions_require_authentication(api_env):
     response = client.get("/wallet/transactions")
 
     assert response.status_code == 401
+
+
+def test_blocked_customer_can_still_read_balance_and_history(api_env):
+    client, testing_session, auth = api_env
+    with testing_session() as session:
+        account, _ = _seed_wallet(session)
+        account.status = AccountStatus.BLOCKED
+        session.commit()
+        token = _authenticate(auth, "token-blocked-reader", account.id)
+
+    balance = client.get("/wallet/balance", headers=_headers(token))
+    history = client.get("/wallet/transactions", headers=_headers(token))
+
+    assert balance.status_code == 200
+    assert history.status_code == 200
+    assert history.json()["total"] == 2
