@@ -16,8 +16,13 @@ from app.accounts_wallet.models import (
     LedgerEntry,
     LedgerEntryType,
     Wallet,
+    WalletTopUp,
 )
-from app.accounts_wallet.service import WalletService, register_customer
+from app.accounts_wallet.service import (
+    WalletService,
+    register_agent,
+    register_customer,
+)
 from app.shared.db import Base
 
 
@@ -45,6 +50,7 @@ def wallet_postgres_env():
         Wallet.__table__,
         LedgerEntry.__table__,
         FundsHold.__table__,
+        WalletTopUp.__table__,
     ]
 
     sessions = sessionmaker(
@@ -272,3 +278,98 @@ def test_concurrent_capture_and_release_have_one_winner(wallet_postgres_env):
     else:
         assert balances.available == Decimal("500.00")
     assert balances.held == Decimal("0.00")
+
+
+def test_concurrent_same_idempotency_key_credits_one_card_top_up(wallet_postgres_env):
+    sessions, wallet_id = wallet_postgres_env
+    with sessions() as session:
+        account_id = session.scalar(select(Wallet.account_id).where(Wallet.id == wallet_id))
+
+    barrier = Barrier(2)
+
+    def attempt(_):
+        with sessions.begin() as session:
+            barrier.wait(timeout=10)
+            top_up = WalletService(session).top_up_by_card(
+                account_id,
+                amount=Decimal("100.00"),
+                card_token="ok-pg-card",
+                idempotency_key="pg-card-key",
+            )
+        return str(top_up.id)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(attempt, range(2)))
+
+    assert len(set(results)) == 1
+    with sessions() as session:
+        top_up_count = session.scalar(select(func.count()).select_from(WalletTopUp))
+        balance = WalletService(session).balances(wallet_id)
+
+    assert top_up_count == 1
+    assert balance.available == Decimal("600.00")
+
+
+def test_concurrent_agent_top_ups_cannot_overdraw_the_agent(wallet_postgres_env):
+    sessions, _ = wallet_postgres_env
+    with sessions.begin() as session:
+        agent, agent_wallet = register_agent(
+            session,
+            phone_number="01000000998",
+            display_name="PG Agent",
+            terminal_code="PG-AGENT",
+            shop_name="PG Shop",
+            shop_address="PG Address",
+        )
+        customer, _ = register_customer(
+            session,
+            phone_number="01000000997",
+            display_name="PG Customer",
+        )
+        session.add(
+            LedgerEntry(
+                wallet_id=agent_wallet.id,
+                type=LedgerEntryType.TOP_UP,
+                available_delta=Decimal("500.00"),
+                held_delta=Decimal("0.00"),
+                reference="pg-agent-seed",
+                description="PG agent initial balance",
+            )
+        )
+        agent_id = agent.id
+        agent_wallet_id = agent_wallet.id
+
+    barrier = Barrier(2)
+
+    def attempt(key):
+        try:
+            with sessions.begin() as session:
+                barrier.wait(timeout=10)
+                WalletService(session).top_up_by_agent_cash(
+                    agent_id,
+                    customer_phone_number="01000000997",
+                    amount=Decimal("350.00"),
+                    idempotency_key=key,
+                )
+            return "topped-up"
+        except InsufficientFundsError:
+            return "insufficient"
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(attempt, ["pg-agent-a", "pg-agent-b"]))
+
+    assert sorted(results) == ["insufficient", "topped-up"]
+    with sessions() as session:
+        top_up_count = session.scalar(select(func.count()).select_from(WalletTopUp))
+        agent_balance = WalletService(session).balances(agent_wallet_id)
+        customer_account_id = session.scalar(
+            select(Account.id).where(Account.phone_number == "01000000997")
+        )
+        customer_wallet_id = session.scalar(
+            select(Wallet.id).where(Wallet.account_id == customer_account_id)
+        )
+        customer_balance = WalletService(session).balances(customer_wallet_id)
+
+    assert top_up_count == 1
+    assert agent_balance.available == Decimal("150.00")
+    assert customer_balance.available == Decimal("350.00")
