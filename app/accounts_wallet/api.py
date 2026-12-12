@@ -11,16 +11,24 @@ from sqlalchemy.orm import Session
 from app.accounts_wallet.errors import (
     AccountNotFoundError,
     PhoneAlreadyRegisteredError,
+    TerminalCodeAlreadyRegisteredError,
     WalletError,
     WalletNotFoundError,
 )
 from app.accounts_wallet.schemas import (
     AccountResponse,
+    AgentCreate,
+    AgentResponse,
     CustomerCreate,
     WalletBalanceResponse,
     WalletTransactionsPage,
 )
-from app.accounts_wallet.service import WalletService, find_account, register_customer
+from app.accounts_wallet.service import (
+    WalletService,
+    find_account,
+    register_agent,
+    register_customer,
+)
 from app.payment_processing.contracts import AuthPort, Principal
 from app.shared.db import get_session
 
@@ -35,6 +43,7 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
     status_code = 400
     for error_type, mapped_status in (
         (PhoneAlreadyRegisteredError, 409),
+        (TerminalCodeAlreadyRegisteredError, 409),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
     ):
@@ -67,8 +76,15 @@ def payer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Princ
     return principal
 
 
+def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role != "admin":
+        raise HTTPException(403, "admin role required")
+    return principal
+
+
 Caller = Annotated[Principal, Depends(get_principal)]
 Payer = Annotated[Principal, Depends(payer_only)]
+Admin = Annotated[Principal, Depends(admin_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 
@@ -83,6 +99,21 @@ def create_customer(body: CustomerCreate, session: SessionDep):
     )
     session.commit()
     return account
+
+
+@router.post("/accounts/agents", response_model=AgentResponse, status_code=201)
+def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
+    agent, _wallet = register_agent(
+        session,
+        phone_number=body.phone_number,
+        display_name=body.display_name,
+        email=body.email,
+        terminal_code=body.terminal_code,
+        shop_name=body.shop_name,
+        shop_address=body.shop_address,
+    )
+    session.commit()
+    return agent
 
 
 @router.get("/accounts/me", response_model=AccountResponse)

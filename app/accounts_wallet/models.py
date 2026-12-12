@@ -60,6 +60,17 @@ class LedgerEntryType(StrEnum):
     COMMISSION_DEBIT = "COMMISSION_DEBIT"
 
 
+class TopUpMethod(StrEnum):
+    SIMULATED_CARD = "SIMULATED_CARD"
+    AGENT_CASH = "AGENT_CASH"
+
+
+class TopUpStatus(StrEnum):
+    PENDING = "PENDING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
 def _enum(enum_class: type[StrEnum], length: int) -> Enum:
     """Store enum values in a VARCHAR column instead of a PostgreSQL enum type."""
     return Enum(
@@ -78,6 +89,15 @@ class Account(Base):
 
     __tablename__ = "accounts"
     __mapper_args__ = {"polymorphic_on": "kind"}
+    __table_args__ = (
+        Index("uq_accounts_terminal_code", "terminal_code", unique=True),
+        CheckConstraint(
+            "kind <> 'AGENT' OR ("
+            "terminal_code IS NOT NULL AND shop_name IS NOT NULL AND shop_address IS NOT NULL"
+            ")",
+            name="ck_accounts_agent_shop_details",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     kind: Mapped[AccountKind] = mapped_column(_enum(AccountKind, 20))
@@ -89,6 +109,16 @@ class Account(Base):
     )
     blocked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     block_reason: Mapped[str | None] = mapped_column(String(200))
+    verification_level: Mapped[VerificationLevel | None] = mapped_column(
+        _enum(VerificationLevel, 20),
+        default=VerificationLevel.BASIC,
+        server_default="BASIC",
+    )
+    # Agent shop profile. Nullable because customers and platform accounts do not use it;
+    # ck_accounts_agent_shop_details requires it for AGENT rows.
+    terminal_code: Mapped[str | None] = mapped_column(String(30))
+    shop_name: Mapped[str | None] = mapped_column(String(100))
+    shop_address: Mapped[str | None] = mapped_column(String(200))
 
 
 class Customer(Account):
@@ -97,11 +127,12 @@ class Customer(Account):
     registered_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
-    verification_level: Mapped[VerificationLevel | None] = mapped_column(
-        _enum(VerificationLevel, 20),
-        default=VerificationLevel.BASIC,
-        server_default="BASIC",
-    )
+
+
+class Agent(Account):
+    """A shop terminal account. Agents use the verified payment limits (A13)."""
+
+    __mapper_args__ = {"polymorphic_identity": AccountKind.AGENT}
 
 
 class Wallet(Base):
@@ -179,6 +210,52 @@ class FundsHold(Base):
     amount: Mapped[Decimal] = mapped_column(MONEY)
     status: Mapped[HoldStatus] = mapped_column(
         _enum(HoldStatus, 10), default=HoldStatus.HELD, server_default="HELD"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class WalletTopUp(Base):
+    """A card or agent-cash top-up, including its idempotency identity.
+
+    A completed top-up links exactly one TOP_UP ledger entry; a declined card top-up stays
+    FAILED with no ledger entry. The (wallet_id, idempotency_key) pair makes retries return
+    the original result instead of crediting twice.
+    """
+
+    __tablename__ = "wallet_top_ups"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="ck_wallet_top_ups_positive_amount"),
+        UniqueConstraint(
+            "wallet_id",
+            "idempotency_key",
+            name="uq_wallet_top_ups_wallet_idempotency",
+        ),
+        UniqueConstraint("reference", name="uq_wallet_top_ups_reference"),
+        UniqueConstraint("ledger_entry_id", name="uq_wallet_top_ups_ledger_entry_id"),
+        Index("ix_wallet_top_ups_wallet_created", "wallet_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    wallet_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("wallets.id", name="fk_wallet_top_ups_wallet_id")
+    )
+    initiated_by_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("accounts.id", name="fk_wallet_top_ups_initiated_by_id")
+    )
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    method: Mapped[TopUpMethod] = mapped_column(_enum(TopUpMethod, 20))
+    status: Mapped[TopUpStatus] = mapped_column(
+        _enum(TopUpStatus, 10),
+        default=TopUpStatus.PENDING,
+        server_default="PENDING",
+    )
+    reference: Mapped[str] = mapped_column(String(64))
+    idempotency_key: Mapped[str] = mapped_column(String(64))
+    request_fingerprint: Mapped[str] = mapped_column(String(64))
+    failure_reason: Mapped[str | None] = mapped_column(String(200))
+    ledger_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("ledger_entries.id", name="fk_wallet_top_ups_ledger_entry_id")
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

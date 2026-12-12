@@ -17,6 +17,10 @@ class PhoneAlreadyRegisteredError(WalletError):
     """The phone number already belongs to an account."""
 
 
+class TerminalCodeAlreadyRegisteredError(WalletError):
+    """The agent terminal code already belongs to an account."""
+
+
 class InvalidAmountError(WalletError):
     pass
 

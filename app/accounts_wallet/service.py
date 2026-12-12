@@ -23,11 +23,13 @@ from app.accounts_wallet.errors import (
     InvalidAmountError,
     InvalidReferenceError,
     PhoneAlreadyRegisteredError,
+    TerminalCodeAlreadyRegisteredError,
     WalletNotFoundError,
 )
 from app.accounts_wallet.models import (
     Account,
     AccountKind,
+    Agent,
     Customer,
     FundsHold,
     HoldStatus,
@@ -81,6 +83,59 @@ def register_customer(
     session.flush()
 
     return customer, wallet
+
+
+def register_agent(
+    session: Session,
+    *,
+    phone_number: str,
+    display_name: str,
+    terminal_code: str,
+    shop_name: str,
+    shop_address: str,
+    email: str | None = None,
+) -> tuple[Agent, Wallet]:
+    """Create a verified agent account, shop profile and empty EGP wallet (US-38/A30).
+
+    Only an admin can reach this service through the HTTP API. Phone and terminal code are
+    unique; the savepoint lets a concurrent unique violation be translated without making
+    the caller's transaction unusable.
+    """
+    phone_number = phone_number.strip()
+    terminal_code = terminal_code.strip()
+
+    existing_phone = session.scalar(select(Account.id).where(Account.phone_number == phone_number))
+    if existing_phone is not None:
+        raise PhoneAlreadyRegisteredError("phone already registered")
+    existing_terminal = session.scalar(select(Agent.id).where(Agent.terminal_code == terminal_code))
+    if existing_terminal is not None:
+        raise TerminalCodeAlreadyRegisteredError("terminal code already registered")
+
+    agent = Agent(
+        display_name=display_name.strip(),
+        phone_number=phone_number,
+        email=email,
+        verification_level=VerificationLevel.VERIFIED,
+        terminal_code=terminal_code,
+        shop_name=shop_name.strip(),
+        shop_address=shop_address.strip(),
+    )
+    session.add(agent)
+    try:
+        with session.begin_nested():
+            session.flush()
+    except IntegrityError as error:
+        if session.scalar(select(Account.id).where(Account.phone_number == phone_number)):
+            raise PhoneAlreadyRegisteredError("phone already registered") from error
+        if session.scalar(select(Agent.id).where(Agent.terminal_code == terminal_code)):
+            raise TerminalCodeAlreadyRegisteredError("terminal code already registered") from error
+        raise
+
+    wallet = Wallet(account_id=agent.id, currency="EGP")
+    session.add(wallet)
+    session.flush()
+
+    return agent, wallet
 
 
 def find_account(session: Session, account_id: uuid.UUID) -> Account:

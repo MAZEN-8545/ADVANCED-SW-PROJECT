@@ -29,6 +29,23 @@ class CustomerCreate(BaseModel):
     email: EmailAddress | None = None
 
 
+class AgentCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone_number: PhoneNumber
+    display_name: DisplayName
+    email: EmailAddress | None = None
+    terminal_code: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30)
+    ]
+    shop_name: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+    ]
+    shop_address: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
+
+
 class AccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -39,6 +56,12 @@ class AccountResponse(BaseModel):
     email: str | None
     status: AccountStatus
     verification_level: VerificationLevel | None
+
+
+class AgentResponse(AccountResponse):
+    terminal_code: str | None
+    shop_name: str | None
+    shop_address: str | None
 
 
 class WalletBalanceResponse(BaseModel):
