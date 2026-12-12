@@ -4,6 +4,7 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 from app.payment_processing import models  # noqa: F401
+from app.accounts_wallet import models  # noqa: F401
 from app.shared.config import get_settings
 from app.shared.db import Base
 
