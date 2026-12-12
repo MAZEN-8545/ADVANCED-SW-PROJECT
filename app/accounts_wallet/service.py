@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountBlockedError,
     AccountNotFoundError,
     DuplicateHoldError,
     HoldAmountMismatchError,
@@ -29,6 +30,7 @@ from app.accounts_wallet.errors import (
 from app.accounts_wallet.models import (
     Account,
     AccountKind,
+    AccountStatus,
     Agent,
     Customer,
     FundsHold,
@@ -144,6 +146,37 @@ def find_account(session: Session, account_id: uuid.UUID) -> Account:
     if account is None:
         raise AccountNotFoundError("account not found")
     return account
+
+
+def block_account(
+    session: Session,
+    account_id: uuid.UUID,
+    *,
+    reason: str,
+    blocked_until: datetime | None = None,
+) -> Account:
+    """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26)."""
+    account = find_account(session, account_id)
+    account.status = AccountStatus.BLOCKED
+    account.block_reason = reason.strip()
+    account.blocked_until = blocked_until
+    session.flush()
+    return account
+
+
+def unblock_account(session: Session, account_id: uuid.UUID) -> Account:
+    account = find_account(session, account_id)
+    account.status = AccountStatus.ACTIVE
+    account.block_reason = None
+    account.blocked_until = None
+    session.flush()
+    return account
+
+
+def ensure_account_can_top_up(account: Account, *, at: datetime | None = None) -> None:
+    """A24: blocked customers may read balances/history but not top up."""
+    if account.is_blocked_at(at or datetime.now(UTC)):
+        raise AccountBlockedError("account blocked")
 
 
 class WalletService:

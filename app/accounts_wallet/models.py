@@ -120,6 +120,19 @@ class Account(Base):
     shop_name: Mapped[str | None] = mapped_column(String(100))
     shop_address: Mapped[str | None] = mapped_column(String(200))
 
+    def is_blocked_at(self, at: datetime) -> bool:
+        """A24: permanent support blocks and temporary fraud blocks both reject money-in."""
+        if self.status is AccountStatus.BLOCKED:
+            return True
+        if self.blocked_until is None:
+            return False
+        until = self.blocked_until
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        return until > at
+
 
 class Customer(Account):
     __mapper_args__ = {"polymorphic_identity": AccountKind.CUSTOMER}

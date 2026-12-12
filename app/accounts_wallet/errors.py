@@ -13,6 +13,10 @@ class AccountNotFoundError(WalletError):
     """No account exists for the requested id."""
 
 
+class AccountBlockedError(WalletError):
+    """The account may view money but cannot start new money-in operations (A24)."""
+
+
 class PhoneAlreadyRegisteredError(WalletError):
     """The phone number already belongs to an account."""
 

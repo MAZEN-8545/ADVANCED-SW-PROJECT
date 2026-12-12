@@ -9,6 +9,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountBlockedError,
     AccountNotFoundError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
@@ -44,6 +45,7 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
     for error_type, mapped_status in (
         (PhoneAlreadyRegisteredError, 409),
         (TerminalCodeAlreadyRegisteredError, 409),
+        (AccountBlockedError, 403),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
     ):
