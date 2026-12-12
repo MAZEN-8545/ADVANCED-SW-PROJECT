@@ -136,6 +136,14 @@ class LedgerEntry(Base):
             postgresql_where=text("type IN ('PAYMENT_HOLD', 'HOLD_RELEASE', 'PAYMENT_CAPTURE')"),
             sqlite_where=text("type IN ('PAYMENT_HOLD', 'HOLD_RELEASE', 'PAYMENT_CAPTURE')"),
         ),
+        Index(
+            "uq_ledger_entries_refund",
+            "wallet_id",
+            "reference",
+            unique=True,
+            postgresql_where=text("type = 'REFUND'"),
+            sqlite_where=text("type = 'REFUND'"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

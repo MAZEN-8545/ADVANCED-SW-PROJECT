@@ -23,3 +23,15 @@ class InsufficientFundsError(WalletError):
 
 class DuplicateHoldError(WalletError):
     """A hold already exists for this payment reference."""
+
+
+class HoldNotFoundError(WalletError):
+    """No funds hold exists for this payment reference."""
+
+
+class HoldStateError(WalletError):
+    """The hold is not in a state that allows this operation."""
+
+
+class HoldAmountMismatchError(WalletError):
+    """The requested amount does not match the amount that was held."""

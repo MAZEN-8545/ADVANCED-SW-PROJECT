@@ -6,6 +6,7 @@ so future payment code can atomically run fraud checks, hold funds and record au
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import func, select
@@ -13,6 +14,9 @@ from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
     DuplicateHoldError,
+    HoldAmountMismatchError,
+    HoldNotFoundError,
+    HoldStateError,
     InsufficientFundsError,
     InvalidAmountError,
     InvalidReferenceError,
@@ -85,11 +89,7 @@ class WalletService:
         amount = _positive_amount(amount)
         reference = _payment_reference(reference)
 
-        wallet = self._session.scalar(
-            select(Wallet).where(Wallet.id == wallet_id).with_for_update()
-        )
-        if wallet is None:
-            raise WalletNotFoundError(f"Wallet {wallet_id} does not exist")
+        self._lock_wallet(wallet_id)
 
         duplicate = self._session.scalar(
             select(FundsHold.id).where(
@@ -126,6 +126,148 @@ class WalletService:
         self._session.flush()
         return hold
 
+    def capture(self, wallet_id: uuid.UUID, amount: Decimal, reference: str) -> None:
+        """Convert a held amount into a completed payment.
+
+        Repeating an identical capture is a no-op so biller callbacks and re-queries can
+        safely converge on the same terminal state.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        self._lock_wallet(wallet_id)
+        hold = self._lock_hold(wallet_id, reference)
+        _require_hold_amount(hold, amount)
+
+        if hold.status is HoldStatus.CAPTURED:
+            return
+        if hold.status is not HoldStatus.HELD:
+            raise HoldStateError(f"Cannot capture hold in state {hold.status} for {reference!r}")
+
+        self._session.add(
+            LedgerEntry(
+                wallet_id=wallet_id,
+                type=LedgerEntryType.PAYMENT_CAPTURE,
+                available_delta=Decimal("0.00"),
+                held_delta=-amount,
+                reference=reference,
+                description="Funds captured for payment",
+            )
+        )
+        hold.status = HoldStatus.CAPTURED
+        hold.resolved_at = datetime.now(UTC)
+        self._session.flush()
+
+    def release(self, wallet_id: uuid.UUID, amount: Decimal, reference: str) -> None:
+        """Return a held amount to the available balance.
+
+        Repeating an identical release is a no-op so failure handling and reconciliation
+        can safely converge on the same terminal state.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        self._lock_wallet(wallet_id)
+        hold = self._lock_hold(wallet_id, reference)
+        _require_hold_amount(hold, amount)
+
+        if hold.status is HoldStatus.RELEASED:
+            return
+        if hold.status is not HoldStatus.HELD:
+            raise HoldStateError(f"Cannot release hold in state {hold.status} for {reference!r}")
+
+        self._session.add(
+            LedgerEntry(
+                wallet_id=wallet_id,
+                type=LedgerEntryType.HOLD_RELEASE,
+                available_delta=amount,
+                held_delta=-amount,
+                reference=reference,
+                description="Funds released for payment",
+            )
+        )
+        hold.status = HoldStatus.RELEASED
+        hold.resolved_at = datetime.now(UTC)
+        self._session.flush()
+
+    def credit_refund(
+        self,
+        wallet_id: uuid.UUID,
+        amount: Decimal,
+        reference: str,
+        approved_by: uuid.UUID | None = None,
+    ) -> None:
+        """Credit a refund for a captured payment exactly once.
+
+        The wallet and hold rows are locked before the refund lookup, so concurrent
+        approvals serialize and only one REFUND entry can be written.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        self._lock_wallet(wallet_id)
+        hold = self._lock_hold(wallet_id, reference)
+        _require_hold_amount(hold, amount)
+
+        if hold.status is not HoldStatus.CAPTURED:
+            raise HoldStateError(f"Cannot refund hold in state {hold.status} for {reference!r}")
+
+        existing = self._session.scalar(
+            select(LedgerEntry.id).where(
+                LedgerEntry.wallet_id == wallet_id,
+                LedgerEntry.reference == reference,
+                LedgerEntry.type == LedgerEntryType.REFUND,
+            )
+        )
+        if existing is not None:
+            return
+
+        description = (
+            f"Refund approved by {approved_by}" if approved_by is not None else "Refund credited"
+        )
+        self._session.add(
+            LedgerEntry(
+                wallet_id=wallet_id,
+                type=LedgerEntryType.REFUND,
+                available_delta=amount,
+                held_delta=Decimal("0.00"),
+                reference=reference,
+                description=description,
+            )
+        )
+        self._session.flush()
+
+    def history(self, reference: str) -> list[LedgerEntry]:
+        """Return every ledger entry recorded for one payment reference."""
+        reference = _payment_reference(reference)
+        return list(
+            self._session.scalars(
+                select(LedgerEntry)
+                .where(LedgerEntry.reference == reference)
+                .order_by(LedgerEntry.created_at, LedgerEntry.id)
+            )
+        )
+
+    def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
+        wallet = self._session.scalar(
+            select(Wallet).where(Wallet.id == wallet_id).with_for_update()
+        )
+        if wallet is None:
+            raise WalletNotFoundError(f"Wallet {wallet_id} does not exist")
+        return wallet
+
+    def _lock_hold(self, wallet_id: uuid.UUID, reference: str) -> FundsHold:
+        hold = self._session.scalar(
+            select(FundsHold)
+            .where(
+                FundsHold.wallet_id == wallet_id,
+                FundsHold.payment_reference == reference,
+            )
+            .with_for_update()
+        )
+        if hold is None:
+            raise HoldNotFoundError(
+                f"No hold exists for payment reference {reference!r} in wallet {wallet_id}"
+            )
+        return hold
+
 
 def _as_money(value: Decimal | int | float | None) -> Decimal:
     if value is None:
@@ -153,3 +295,11 @@ def _payment_reference(reference: str) -> str:
     if len(reference) > 64:
         raise InvalidReferenceError("Payment reference must be at most 64 characters")
     return reference
+
+
+def _require_hold_amount(hold: FundsHold, amount: Decimal) -> None:
+    if hold.amount != amount:
+        raise HoldAmountMismatchError(
+            f"Hold for payment reference {hold.payment_reference!r} is {hold.amount}, "
+            f"not {amount}"
+        )
