@@ -17,6 +17,18 @@ class AccountBlockedError(WalletError):
     """The account may view money but cannot start new money-in operations (A24)."""
 
 
+class InvalidIdempotencyKeyError(WalletError):
+    """The idempotency key is missing or outside the accepted length."""
+
+
+class IdempotencyConflictError(WalletError):
+    """The same idempotency key was reused for a different request payload."""
+
+
+class InvalidCardError(WalletError):
+    """The simulated card token is not one of the accepted test tokens."""
+
+
 class PhoneAlreadyRegisteredError(WalletError):
     """The phone number already belongs to an account."""
 

@@ -4,6 +4,8 @@ Transaction contract: services never commit or roll back. The caller owns the tr
 so future payment code can atomically run fraud checks, hold funds and record audit data.
 """
 
+import hashlib
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,8 +22,11 @@ from app.accounts_wallet.errors import (
     HoldAmountMismatchError,
     HoldNotFoundError,
     HoldStateError,
+    IdempotencyConflictError,
     InsufficientFundsError,
     InvalidAmountError,
+    InvalidCardError,
+    InvalidIdempotencyKeyError,
     InvalidReferenceError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
@@ -37,8 +42,11 @@ from app.accounts_wallet.models import (
     HoldStatus,
     LedgerEntry,
     LedgerEntryType,
+    TopUpMethod,
+    TopUpStatus,
     VerificationLevel,
     Wallet,
+    WalletTopUp,
 )
 
 
@@ -379,6 +387,90 @@ class WalletService:
         )
         return items, int(total or 0)
 
+    def top_up_by_card(
+        self,
+        account_id: uuid.UUID,
+        *,
+        amount: Decimal,
+        card_token: str,
+        idempotency_key: str,
+    ) -> WalletTopUp:
+        """Credit a simulated card top-up exactly once per idempotency key (US-05)."""
+        amount = _positive_amount(amount)
+        key = _idempotency_key(idempotency_key)
+        token = card_token.strip().lower()
+        wallet = self.wallet_for_account(account_id)
+        fingerprint = _top_up_fingerprint(TopUpMethod.SIMULATED_CARD, amount, token)
+
+        existing = self._session.scalar(
+            select(WalletTopUp).where(
+                WalletTopUp.wallet_id == wallet.id,
+                WalletTopUp.idempotency_key == key,
+            )
+        )
+        if existing is not None:
+            return _replay_top_up(existing, fingerprint)
+
+        account = find_account(self._session, account_id)
+        ensure_account_can_top_up(account)
+
+        if not token:
+            raise InvalidCardError("invalid simulated card")
+        if token.startswith("ok"):
+            succeeded = True
+            failure_reason = None
+        elif token.startswith("declined"):
+            succeeded = False
+            failure_reason = "card declined"
+        else:
+            raise InvalidCardError("invalid simulated card")
+
+        reference = f"topup-{uuid.uuid4().hex}"
+        resolved_at = datetime.now(UTC)
+        top_up = WalletTopUp(
+            wallet_id=wallet.id,
+            initiated_by_id=account_id,
+            amount=amount,
+            method=TopUpMethod.SIMULATED_CARD,
+            status=TopUpStatus.COMPLETED if succeeded else TopUpStatus.FAILED,
+            reference=reference,
+            idempotency_key=key,
+            request_fingerprint=fingerprint,
+            failure_reason=failure_reason,
+            resolved_at=resolved_at,
+        )
+        entry = None
+        if succeeded:
+            entry = LedgerEntry(
+                id=uuid.uuid4(),
+                wallet_id=wallet.id,
+                type=LedgerEntryType.TOP_UP,
+                available_delta=amount,
+                held_delta=Decimal("0.00"),
+                reference=reference,
+                description="Card top-up",
+            )
+            top_up.ledger_entry_id = entry.id
+
+        try:
+            with self._session.begin_nested():
+                self._session.add(top_up)
+                if entry is not None:
+                    self._session.add(entry)
+                self._session.flush()
+        except IntegrityError as error:
+            existing = self._session.scalar(
+                select(WalletTopUp).where(
+                    WalletTopUp.wallet_id == wallet.id,
+                    WalletTopUp.idempotency_key == key,
+                )
+            )
+            if existing is None:
+                raise
+            return _replay_top_up(existing, fingerprint, error)
+
+        return top_up
+
     def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
         wallet = self._session.scalar(
             select(Wallet).where(Wallet.id == wallet_id).with_for_update()
@@ -437,3 +529,32 @@ def _require_hold_amount(hold: FundsHold, amount: Decimal) -> None:
             f"Hold for payment reference {hold.payment_reference!r} is {hold.amount}, "
             f"not {amount}"
         )
+
+
+def _idempotency_key(value: str) -> str:
+    key = value.strip()
+    if not key or len(key) > 64:
+        raise InvalidIdempotencyKeyError("idempotency key must be 1 to 64 characters")
+    return key
+
+
+def _top_up_fingerprint(method: TopUpMethod, amount: Decimal, detail: str) -> str:
+    payload = json.dumps(
+        {"amount": format(amount, ".2f"), "detail": detail, "method": method.value},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _replay_top_up(
+    top_up: WalletTopUp,
+    fingerprint: str,
+    cause: Exception | None = None,
+) -> WalletTopUp:
+    if top_up.request_fingerprint != fingerprint:
+        error = IdempotencyConflictError("idempotency key reused with a different request")
+        if cause is not None:
+            raise error from cause
+        raise error
+    return top_up

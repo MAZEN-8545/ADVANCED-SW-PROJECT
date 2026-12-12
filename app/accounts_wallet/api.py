@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
@@ -11,16 +11,22 @@ from sqlalchemy.orm import Session
 from app.accounts_wallet.errors import (
     AccountBlockedError,
     AccountNotFoundError,
+    IdempotencyConflictError,
+    InvalidCardError,
+    InvalidIdempotencyKeyError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
     WalletError,
     WalletNotFoundError,
 )
+from app.accounts_wallet.models import TopUpStatus
 from app.accounts_wallet.schemas import (
     AccountResponse,
     AgentCreate,
     AgentResponse,
+    CardTopUpRequest,
     CustomerCreate,
+    TopUpResponse,
     WalletBalanceResponse,
     WalletTransactionsPage,
 )
@@ -45,9 +51,12 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
     for error_type, mapped_status in (
         (PhoneAlreadyRegisteredError, 409),
         (TerminalCodeAlreadyRegisteredError, 409),
+        (IdempotencyConflictError, 409),
         (AccountBlockedError, 403),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
+        (InvalidCardError, 422),
+        (InvalidIdempotencyKeyError, 422),
     ):
         if isinstance(error, error_type):
             status_code = mapped_status
@@ -89,6 +98,7 @@ Payer = Annotated[Principal, Depends(payer_only)]
 Admin = Annotated[Principal, Depends(admin_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
+IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]
 
 
 @router.post("/accounts/customers", response_model=AccountResponse, status_code=201)
@@ -153,3 +163,30 @@ def list_wallet_transactions(
     wallet = service.wallet_for_account(caller.account_id)
     items, total = service.history_page(wallet.id, limit=limit, offset=offset)
     return WalletTransactionsPage(items=items, total=total, limit=limit, offset=offset)
+
+
+@router.post("/wallet/top-ups/card", response_model=TopUpResponse, status_code=201)
+def top_up_with_card(
+    body: CardTopUpRequest,
+    caller: Payer,
+    session: SessionDep,
+    idempotency_key: IdempotencyKey,
+):
+    service = WalletService(session)
+    top_up = service.top_up_by_card(
+        caller.account_id,
+        amount=body.amount,
+        card_token=body.card_token,
+        idempotency_key=idempotency_key,
+    )
+    session.commit()
+    if top_up.status is TopUpStatus.FAILED:
+        return JSONResponse(
+            status_code=402,
+            content={
+                "detail": top_up.failure_reason or "card declined",
+                "top_up_id": str(top_up.id),
+                "status": top_up.status.value,
+            },
+        )
+    return top_up

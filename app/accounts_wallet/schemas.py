@@ -5,12 +5,14 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.accounts_wallet.models import (
     AccountKind,
     AccountStatus,
     LedgerEntryType,
+    TopUpMethod,
+    TopUpStatus,
     VerificationLevel,
 )
 
@@ -87,3 +89,25 @@ class WalletTransactionsPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class CardTopUpRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    card_token: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
+    ]
+
+
+class TopUpResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    status: TopUpStatus
+    method: TopUpMethod
+    amount: Decimal
+    reference: str
+    failure_reason: str | None
+    ledger_entry_id: UUID | None
+    created_at: datetime
