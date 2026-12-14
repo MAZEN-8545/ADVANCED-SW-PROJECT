@@ -296,6 +296,11 @@ def _service_amount(value: Decimal, label: str) -> Decimal:
         raise InvalidServiceAmountError(f"{label} must be finite")
     if abs(amount) > _AMOUNT_MAX:
         raise InvalidServiceAmountError(f"{label} must fit in 14 digits with 2 decimal places")
-    if amount != amount.quantize(_AMOUNT_QUANTUM):
-        raise InvalidServiceAmountError(f"{label} must have at most 2 decimal places")
+    scale_error = f"{label} must have at most 2 decimal places"
+    try:
+        quantized = amount.quantize(_AMOUNT_QUANTUM)
+    except InvalidOperation:
+        raise InvalidServiceAmountError(scale_error) from None
+    if amount != quantized:
+        raise InvalidServiceAmountError(scale_error)
     return amount
