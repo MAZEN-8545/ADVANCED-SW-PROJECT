@@ -19,6 +19,7 @@ from app.biller_catalog.errors import (
     BillerNotFoundError,
     CatalogError,
     InputFieldNameAlreadyExistsError,
+    InputFieldNotFoundError,
     InvalidBillerCategoryError,
     InvalidBillerCodeError,
     InvalidBillerNameError,
@@ -306,6 +307,66 @@ class CatalogService:
 
         return field
 
+    def update_input_field(
+        self,
+        field_id: UUID,
+        *,
+        name: str | _UnsetType = _UNSET,
+        label: str | _UnsetType = _UNSET,
+        display_order: int | _UnsetType = _UNSET,
+        is_required: bool | _UnsetType = _UNSET,
+    ) -> ServiceInputField:
+        """Update editable input field values, preserving omitted ones.
+
+        Every supplied value is validated before assignment. The savepoint is entered
+        before assignment, so a uniqueness race rolls back both the database row and
+        the in-memory field state before the error is translated.
+        """
+        field = self._require_input_field(field_id)
+
+        new_name = _input_field_name(name) if name is not _UNSET else None
+        new_label = _input_field_label(label) if label is not _UNSET else None
+        new_display_order = _display_order(display_order) if display_order is not _UNSET else None
+        new_is_required = _input_field_required(is_required) if is_required is not _UNSET else None
+
+        effective_name = new_name if new_name is not None else field.name
+        effective_label = new_label if new_label is not None else field.label
+        effective_display_order = (
+            new_display_order if new_display_order is not None else field.display_order
+        )
+        effective_is_required = (
+            new_is_required if new_is_required is not None else field.is_required
+        )
+
+        duplicate_error = "input field name already registered"
+
+        if (
+            effective_name == field.name
+            and effective_label == field.label
+            and effective_display_order == field.display_order
+            and effective_is_required == field.is_required
+        ):
+            return field
+
+        other_field_id = self._input_field_id_for_name(field.service_id, effective_name)
+        if other_field_id is not None and other_field_id != field.id:
+            raise InputFieldNameAlreadyExistsError(duplicate_error)
+
+        try:
+            with self._session.begin_nested():
+                field.name = effective_name
+                field.label = effective_label
+                field.display_order = effective_display_order
+                field.is_required = effective_is_required
+                self._session.flush()
+        except IntegrityError as error:
+            duplicate_id = self._input_field_id_for_name(field.service_id, effective_name)
+            if duplicate_id is not None and duplicate_id != field.id:
+                raise InputFieldNameAlreadyExistsError(duplicate_error) from error
+            raise
+
+        return field
+
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)
         if biller is None:
@@ -317,6 +378,12 @@ class CatalogService:
         if service is None:
             raise ServiceNotFoundError("service not found")
         return service
+
+    def _require_input_field(self, field_id: UUID) -> ServiceInputField:
+        field = self._session.get(ServiceInputField, field_id)
+        if field is None:
+            raise InputFieldNotFoundError("input field not found")
+        return field
 
     def _biller_id_for_code(self, code: str) -> UUID | None:
         return self._session.scalar(select(Biller.id).where(Biller.code == code))

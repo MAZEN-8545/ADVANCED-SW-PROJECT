@@ -13,6 +13,10 @@ class ServiceNotFoundError(CatalogError):
     """No biller service exists for the requested id."""
 
 
+class InputFieldNotFoundError(CatalogError):
+    """No service input field exists for the requested id."""
+
+
 class InvalidBillerCodeError(CatalogError):
     """The biller code is missing or outside the accepted length."""
 
