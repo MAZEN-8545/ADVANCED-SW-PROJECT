@@ -12,6 +12,7 @@ from sqlalchemy import and_, or_, select
 from starlette.concurrency import run_in_threadpool
 
 from app.biller_integration.base import BillerResult
+from app.shared.audit import record_audit
 
 from .contracts import PaymentNotice
 from .models import NotificationOutbox, Payment
@@ -164,11 +165,36 @@ class PaymentWorker:
                                 notice.reason,
                             ),
                         )
+                        record_audit(
+                            session,
+                            actor_id=None,
+                            actor_role="system",
+                            action="NOTIFICATION_HANDED_OFF",
+                            object_type="payment",
+                            object_id=notice.reference,
+                            details={"notification_id": str(notice.id), "kind": notice.kind},
+                            occurred_at=now,
+                        )
                         session.delete(notice)
                 except Exception:
                     log.exception("Payment notice %s could not be enqueued", notice.id)
                     notice.due_at = now + timedelta(
                         seconds=service.rules.payment_notification_retry_seconds,
+                    )
+                    record_audit(
+                        session,
+                        actor_id=None,
+                        actor_role="system",
+                        action="NOTIFICATION_HANDOFF_FAILED",
+                        reason="notification handoff failed",
+                        object_type="payment",
+                        object_id=notice.reference,
+                        details={
+                            "notification_id": str(notice.id),
+                            "kind": notice.kind,
+                            "retry_at": notice.due_at.isoformat(),
+                        },
+                        occurred_at=now,
                     )
 
     async def run_once(self) -> None:

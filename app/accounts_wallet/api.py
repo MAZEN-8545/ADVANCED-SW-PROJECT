@@ -131,6 +131,8 @@ def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
         terminal_code=body.terminal_code,
         shop_name=body.shop_name,
         shop_address=body.shop_address,
+        actor_id=_admin.account_id,
+        actor_role=_admin.role,
     )
     session.commit()
     return agent
@@ -186,6 +188,8 @@ def top_up_with_card(
         amount=body.amount,
         card_token=body.card_token,
         idempotency_key=idempotency_key,
+        actor_id=caller.account_id,
+        actor_role=caller.role,
     )
     session.commit()
     if top_up.status is TopUpStatus.FAILED:
@@ -213,6 +217,8 @@ def top_up_with_agent_cash(
         customer_phone_number=body.customer_phone_number,
         amount=body.amount,
         idempotency_key=idempotency_key,
+        actor_id=caller.account_id,
+        actor_role=caller.role,
     )
     session.commit()
     return top_up

@@ -27,6 +27,7 @@ from app.accounts_wallet.models import (
 from app.accounts_wallet.service import register_agent, register_customer
 from app.main import create_app
 from app.payment_processing.contracts import Principal
+from app.shared.audit import AuditEntry
 from app.shared.db import Base, get_session
 
 
@@ -218,6 +219,26 @@ def test_admin_can_create_an_agent(api_env):
         assert wallet is not None
         assert wallet.account_id == agent.id
         assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 0
+
+
+def test_admin_agent_creation_audit_records_the_admin_actor(api_env):
+    client, testing_session, auth = api_env
+    admin_id = uuid4()
+    auth.principals["admin-audit"] = Principal(account_id=admin_id, role="admin")
+
+    response = client.post(
+        "/accounts/agents",
+        json=_payload(),
+        headers=_headers("admin-audit"),
+    )
+
+    assert response.status_code == 201
+    with testing_session() as session:
+        entry = session.scalar(select(AuditEntry).where(AuditEntry.action == "AGENT_CREATED"))
+        assert entry is not None
+        assert entry.actor_id == admin_id
+        assert entry.actor_role == "admin"
+        assert entry.object_id == response.json()["id"]
 
 
 def test_customer_cannot_create_an_agent(api_env):
