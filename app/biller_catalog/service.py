@@ -35,6 +35,9 @@ _NAME_MAX_LENGTH = 120
 _PUBLIC_ID_MAX_LENGTH = 64
 _IDENTIFIER_FIELD_MAX_LENGTH = 64
 
+_AMOUNT_QUANTUM = Decimal("0.01")
+_AMOUNT_MAX = Decimal("999999999999.99")
+
 _EnumMember = TypeVar("_EnumMember", bound=StrEnum)
 
 
@@ -291,4 +294,8 @@ def _service_amount(value: Decimal, label: str) -> Decimal:
         raise InvalidServiceAmountError(f"{label} must be a decimal amount") from None
     if not amount.is_finite():
         raise InvalidServiceAmountError(f"{label} must be finite")
+    if abs(amount) > _AMOUNT_MAX:
+        raise InvalidServiceAmountError(f"{label} must fit in 14 digits with 2 decimal places")
+    if amount != amount.quantize(_AMOUNT_QUANTUM):
+        raise InvalidServiceAmountError(f"{label} must have at most 2 decimal places")
     return amount
