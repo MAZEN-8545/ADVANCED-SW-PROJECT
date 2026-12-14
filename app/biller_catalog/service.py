@@ -18,9 +18,13 @@ from app.biller_catalog.errors import (
     BillerCodeAlreadyExistsError,
     BillerNotFoundError,
     CatalogError,
+    InputFieldNameAlreadyExistsError,
     InvalidBillerCategoryError,
     InvalidBillerCodeError,
     InvalidBillerNameError,
+    InvalidInputFieldDisplayOrderError,
+    InvalidInputFieldLabelError,
+    InvalidInputFieldNameError,
     InvalidIntegrationStyleError,
     InvalidServiceAmountError,
     InvalidServiceIdentifierFieldError,
@@ -29,12 +33,20 @@ from app.biller_catalog.errors import (
     ServiceNotFoundError,
     ServicePublicIdAlreadyExistsError,
 )
-from app.biller_catalog.models import Biller, BillerCategory, BillerService, IntegrationStyle
+from app.biller_catalog.models import (
+    Biller,
+    BillerCategory,
+    BillerService,
+    IntegrationStyle,
+    ServiceInputField,
+)
 
 _CODE_MAX_LENGTH = 32
 _NAME_MAX_LENGTH = 120
 _PUBLIC_ID_MAX_LENGTH = 64
 _IDENTIFIER_FIELD_MAX_LENGTH = 64
+_INPUT_FIELD_NAME_MAX_LENGTH = 64
+_INPUT_FIELD_LABEL_MAX_LENGTH = 120
 
 _AMOUNT_QUANTUM = Decimal("0.01")
 _AMOUNT_MAX = Decimal("999999999999.99")
@@ -250,6 +262,48 @@ class CatalogService:
 
         return service
 
+    def add_input_field(
+        self,
+        service_id: UUID,
+        *,
+        name: str,
+        label: str,
+        display_order: int = 0,
+        is_required: bool = True,
+    ) -> ServiceInputField:
+        """Add an input field to an existing service.
+
+        The pre-check gives the caller a stable error; the savepoint translates a
+        concurrent unique violation without leaving the caller's transaction unusable.
+        """
+        self._require_service(service_id)
+
+        name = _input_field_name(name)
+        label = _input_field_label(label)
+        display_order = _display_order(display_order)
+
+        duplicate_error = "input field name already registered"
+        if self._input_field_id_for_name(service_id, name) is not None:
+            raise InputFieldNameAlreadyExistsError(duplicate_error)
+
+        field = ServiceInputField(
+            service_id=service_id,
+            name=name,
+            label=label,
+            display_order=display_order,
+            is_required=is_required,
+        )
+        try:
+            with self._session.begin_nested():
+                self._session.add(field)
+                self._session.flush()
+        except IntegrityError as error:
+            if self._input_field_id_for_name(service_id, name) is not None:
+                raise InputFieldNameAlreadyExistsError(duplicate_error) from error
+            raise
+
+        return field
+
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)
         if biller is None:
@@ -268,6 +322,14 @@ class CatalogService:
     def _service_id_for_public_id(self, public_id: str) -> UUID | None:
         return self._session.scalar(
             select(BillerService.id).where(BillerService.public_id == public_id)
+        )
+
+    def _input_field_id_for_name(self, service_id: UUID, name: str) -> UUID | None:
+        return self._session.scalar(
+            select(ServiceInputField.id).where(
+                ServiceInputField.service_id == service_id,
+                ServiceInputField.name == name,
+            )
         )
 
 
@@ -348,6 +410,30 @@ def _identifier_field(value: str) -> str:
         error_type=InvalidServiceIdentifierFieldError,
         label="identifier field",
     )
+
+
+def _input_field_name(value: str) -> str:
+    return _bounded_text(
+        value,
+        max_length=_INPUT_FIELD_NAME_MAX_LENGTH,
+        error_type=InvalidInputFieldNameError,
+        label="input field name",
+    )
+
+
+def _input_field_label(value: str) -> str:
+    return _bounded_text(
+        value,
+        max_length=_INPUT_FIELD_LABEL_MAX_LENGTH,
+        error_type=InvalidInputFieldLabelError,
+        label="input field label",
+    )
+
+
+def _display_order(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise InvalidInputFieldDisplayOrderError("display order must be a non-negative integer")
+    return value
 
 
 def _service_amount(value: Decimal, label: str) -> Decimal:

@@ -51,3 +51,19 @@ class InvalidServiceAmountError(CatalogError):
 
 class ServicePublicIdAlreadyExistsError(CatalogError):
     """The service public id already belongs to another service."""
+
+
+class InvalidInputFieldNameError(CatalogError):
+    """The input field name is missing or outside the accepted length."""
+
+
+class InvalidInputFieldLabelError(CatalogError):
+    """The input field label is missing or outside the accepted length."""
+
+
+class InvalidInputFieldDisplayOrderError(CatalogError):
+    """The display order is not a non-negative integer."""
+
+
+class InputFieldNameAlreadyExistsError(CatalogError):
+    """The input field name already belongs to another field of the service."""
