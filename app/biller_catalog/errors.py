@@ -1,0 +1,25 @@
+"""Errors raised by the Biller Catalog module."""
+
+
+class CatalogError(Exception):
+    """Base class for every Catalog error."""
+
+
+class InvalidBillerCodeError(CatalogError):
+    """The biller code is missing or outside the accepted length."""
+
+
+class InvalidBillerNameError(CatalogError):
+    """The biller name is missing or outside the accepted length."""
+
+
+class InvalidBillerCategoryError(CatalogError):
+    """The category is not one of the supported BillerCategory values."""
+
+
+class InvalidIntegrationStyleError(CatalogError):
+    """The integration style is not one of the supported IntegrationStyle values."""
+
+
+class BillerCodeAlreadyExistsError(CatalogError):
+    """The biller code already belongs to another biller."""
