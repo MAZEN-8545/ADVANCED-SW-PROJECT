@@ -48,6 +48,7 @@ from app.accounts_wallet.models import (
     Wallet,
     WalletTopUp,
 )
+from app.shared.audit import record_audit
 
 
 @dataclass(frozen=True)
@@ -92,6 +93,18 @@ def register_customer(
     session.add(wallet)
     session.flush()
 
+    record_audit(
+        session,
+        actor_id=customer.id,
+        actor_role="customer",
+        action="ACCOUNT_REGISTERED",
+        object_type="account",
+        object_id=customer.id,
+        details={
+            "kind": customer.kind.value,
+            "verification_level": customer.verification_level.value,
+        },
+    )
     return customer, wallet
 
 
@@ -104,6 +117,8 @@ def register_agent(
     shop_name: str,
     shop_address: str,
     email: str | None = None,
+    actor_id: uuid.UUID | None = None,
+    actor_role: str = "system",
 ) -> tuple[Agent, Wallet]:
     """Create a verified agent account, shop profile and empty EGP wallet (US-38/A30).
 
@@ -145,6 +160,19 @@ def register_agent(
     session.add(wallet)
     session.flush()
 
+    record_audit(
+        session,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        action="AGENT_CREATED",
+        object_type="account",
+        object_id=agent.id,
+        details={
+            "kind": agent.kind.value,
+            "terminal_code": agent.terminal_code,
+            "verification_level": agent.verification_level.value,
+        },
+    )
     return agent, wallet
 
 
@@ -162,6 +190,8 @@ def block_account(
     *,
     reason: str,
     blocked_until: datetime | None = None,
+    actor_id: uuid.UUID | None = None,
+    actor_role: str = "system",
 ) -> Account:
     """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26)."""
     account = find_account(session, account_id)
@@ -169,15 +199,41 @@ def block_account(
     account.block_reason = reason.strip()
     account.blocked_until = blocked_until
     session.flush()
+    record_audit(
+        session,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        action="ACCOUNT_BLOCKED",
+        reason=account.block_reason,
+        object_type="account",
+        object_id=account.id,
+        details={"blocked_until": blocked_until.isoformat() if blocked_until else None},
+    )
     return account
 
 
-def unblock_account(session: Session, account_id: uuid.UUID) -> Account:
+def unblock_account(
+    session: Session,
+    account_id: uuid.UUID,
+    *,
+    actor_id: uuid.UUID | None = None,
+    actor_role: str = "system",
+) -> Account:
     account = find_account(session, account_id)
+    previous_reason = account.block_reason
     account.status = AccountStatus.ACTIVE
     account.block_reason = None
     account.blocked_until = None
     session.flush()
+    record_audit(
+        session,
+        actor_id=actor_id,
+        actor_role=actor_role,
+        action="ACCOUNT_UNBLOCKED",
+        object_type="account",
+        object_id=account.id,
+        details={"previous_reason": previous_reason},
+    )
     return account
 
 
@@ -394,6 +450,8 @@ class WalletService:
         amount: Decimal,
         card_token: str,
         idempotency_key: str,
+        actor_id: uuid.UUID | None = None,
+        actor_role: str = "customer",
     ) -> WalletTopUp:
         """Credit a simulated card top-up exactly once per idempotency key (US-05)."""
         amount = _positive_amount(amount)
@@ -469,6 +527,22 @@ class WalletService:
                 raise
             return _replay_top_up(existing, fingerprint, error)
 
+        record_audit(
+            self._session,
+            actor_id=actor_id or account_id,
+            actor_role=actor_role,
+            action="WALLET_TOP_UP_CARD",
+            reason=failure_reason,
+            object_type="wallet_top_up",
+            object_id=top_up.id,
+            details={
+                "status": top_up.status.value,
+                "amount": str(amount),
+                "wallet_id": str(wallet.id),
+                "reference": reference,
+            },
+            occurred_at=resolved_at,
+        )
         return top_up
 
     def top_up_by_agent_cash(
@@ -478,6 +552,8 @@ class WalletService:
         customer_phone_number: str,
         amount: Decimal,
         idempotency_key: str,
+        actor_id: uuid.UUID | None = None,
+        actor_role: str = "agent",
     ) -> WalletTopUp:
         """Move cash from an agent wallet to a customer wallet in one transaction (US-06).
 
@@ -574,6 +650,22 @@ class WalletService:
                 raise
             return _replay_top_up(existing, fingerprint, error)
 
+        record_audit(
+            self._session,
+            actor_id=actor_id or agent.id,
+            actor_role=actor_role,
+            action="WALLET_TOP_UP_AGENT",
+            object_type="wallet_top_up",
+            object_id=top_up.id,
+            details={
+                "status": top_up.status.value,
+                "amount": str(amount),
+                "agent_id": str(agent.id),
+                "customer_id": str(customer.id),
+                "reference": reference,
+            },
+            occurred_at=top_up.resolved_at,
+        )
         return top_up
 
     def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
