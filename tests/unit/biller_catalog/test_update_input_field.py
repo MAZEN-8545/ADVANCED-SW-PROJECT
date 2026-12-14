@@ -350,7 +350,7 @@ def test_no_op_update_does_not_flush(db_session, monkeypatch):
 
     assert updated is field
     assert calls == 0
-    assert db_session.dirty == set()
+    assert not db_session.dirty
 
 
 def test_update_input_field_does_not_commit(db_session):
