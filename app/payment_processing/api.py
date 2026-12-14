@@ -1,6 +1,6 @@
 """FastAPI boundary for payment, support and authenticated biller callbacks."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 from uuid import UUID
@@ -66,8 +66,15 @@ def support_only(principal: Annotated[Principal, Depends(get_principal)]) -> Pri
     return principal
 
 
+def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role != "admin":
+        raise HTTPException(403, "admin role required")
+    return principal
+
+
 Payer = Annotated[Principal, Depends(payer_only)]
 Support = Annotated[Principal, Depends(support_only)]
+Admin = Annotated[Principal, Depends(admin_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -171,6 +178,22 @@ class SupportResponse(BaseModel):
     audit: list[AuditResponse]
 
 
+class BillerFailureResponse(BaseModel):
+    biller_code: str
+    count: int
+
+
+class DailyTotalsResponse(BaseModel):
+    day: date
+    timezone: str
+    currency: str
+    payments_count: int
+    payments_value: Decimal
+    fees_earned: Decimal
+    commissions_paid: Decimal
+    failures_by_biller: list[BillerFailureResponse]
+
+
 class Callback(BaseModel):
     paylink_reference: UUID
     biller_reference: Annotated[str, Field(min_length=1, max_length=200)]
@@ -227,6 +250,11 @@ def support_search(reference: UUID, _staff: Support, service: Service):
 @router.get("/support/payments/{reference}/audit", response_model=list[AuditResponse])
 def support_audit(reference: UUID, _staff: Support, service: Service):
     return records.payment_audit(service, reference)
+
+
+@router.get("/admin/daily-totals", response_model=DailyTotalsResponse)
+def daily_totals(_admin: Admin, service: Service, day: date | None = None):
+    return records.daily_totals(service, day)
 
 
 @router.post("/payments/{reference}/refund-requests", response_model=RefundResponse)

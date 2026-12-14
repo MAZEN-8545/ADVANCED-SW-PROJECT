@@ -38,6 +38,7 @@ from mock_billers.electroco.main import create_app as electroco_app
 CUSTOMER = Principal(UUID(int=1), "customer")
 AGENT = Principal(UUID(int=2), "agent")
 SUPPORT = Principal(UUID(int=3), "support")
+ADMIN = Principal(UUID(int=4), "admin")
 SUCCESS = BillerStatus.SUCCESS
 FAILED = BillerStatus.FAILED
 PENDING = BillerStatus.PENDING
@@ -66,7 +67,7 @@ class TestPorts:
         self.fee_reverse_down = False
 
     def authenticate(self, token):
-        return {p.role: p for p in (CUSTOMER, AGENT, SUPPORT)}.get(token)
+        return {p.role: p for p in (CUSTOMER, AGENT, SUPPORT, ADMIN)}.get(token)
 
     def payable(self, _session, service_id, fields):
         if not self.available:
@@ -814,3 +815,101 @@ async def test_payment_routes_fail_closed_when_owner_ports_are_unbound():
         transport=ASGITransport(app=create_app()), base_url="http://paylink.test"
     ) as client:
         assert (await quote(client)).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_admin_daily_totals_aggregate_completed_fees_commissions_and_failures(
+    payment_env, payment_client
+):
+    env = payment_env
+    async with payment_client as client:
+        customer_inquiry = (await quote(client, service="topupnet", amount="100")).json()[
+            "reference"
+        ]
+        customer_payment = (await pay(client, customer_inquiry, key="customer")).json()
+        agent_inquiry = (await quote(client, "agent", service="topupnet", amount="100")).json()[
+            "reference"
+        ]
+        agent_payment = (await pay(client, agent_inquiry, key="agent", role="agent")).json()
+        env.biller.pay_status = FAILED
+        failed_inquiry = (await quote(client, service="topupnet", amount="100")).json()["reference"]
+        failed_payment = (await pay(client, failed_inquiry, key="failed")).json()
+        assert customer_payment["status"] == "Completed"
+        assert agent_payment["status"] == "Completed"
+        assert failed_payment["status"] == "Refunded"
+
+        totals = (await client.get("/api/admin/daily-totals", headers=auth("admin"))).json()
+        assert totals == {
+            "day": "2026-12-06",
+            "timezone": "Africa/Cairo",
+            "currency": "EGP",
+            "payments_count": 2,
+            "payments_value": "200.00",
+            "fees_earned": "5.00",
+            "commissions_paid": "1.00",
+            "failures_by_biller": [{"biller_code": "TOPUPNET", "count": 1}],
+        }
+
+        empty = (
+            await client.get(
+                "/api/admin/daily-totals", params={"day": "2026-12-05"}, headers=auth("admin")
+            )
+        ).json()
+        assert empty["payments_count"] == 0
+        assert empty["payments_value"] == "0.00"
+        assert empty["fees_earned"] == "0.00"
+        assert empty["failures_by_biller"] == []
+
+        denied = await client.get("/api/admin/daily-totals", headers=auth("support"))
+        assert denied.status_code == 403
+        missing = await client.get("/api/admin/daily-totals")
+        assert missing.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_admin_daily_totals_net_refunds_and_use_cairo_business_days(
+    payment_env, payment_client
+):
+    env = payment_env
+    async with payment_client as client:
+        inquiry = (await quote(client, service="topupnet", amount="100")).json()["reference"]
+        payment = (await pay(client, inquiry, key="refund-me")).json()
+        assert payment["status"] == "Completed"
+        assert (
+            await client.post(
+                f"/api/payments/{payment['reference']}/refund-requests",
+                headers=auth("customer"),
+                json={"reason": "paid wrong bill"},
+            )
+        ).is_success
+        assert (
+            await client.post(
+                f"/api/support/payments/{payment['reference']}/refund-approval",
+                headers=auth("support"),
+            )
+        ).is_success
+        totals = (await client.get("/api/admin/daily-totals", headers=auth("admin"))).json()
+        assert totals["payments_count"] == 1
+        assert totals["payments_value"] == "100.00"
+        assert totals["fees_earned"] == "0.00"
+
+        env.clock.now = datetime(2026, 12, 6, 21, 30, tzinfo=UTC)
+        late_inquiry = (await quote(client, service="topupnet", amount="100")).json()["reference"]
+        assert (await pay(client, late_inquiry, key="late")).json()["status"] == "Completed"
+        late_totals = (
+            await client.get(
+                "/api/admin/daily-totals", params={"day": "2026-12-06"}, headers=auth("admin")
+            )
+        ).json()
+        assert late_totals["payments_count"] == 2
+
+        env.clock.now = datetime(2026, 12, 6, 22, 30, tzinfo=UTC)
+        next_inquiry = (await quote(client, service="topupnet", amount="100")).json()["reference"]
+        assert (await pay(client, next_inquiry, key="next")).json()["status"] == "Completed"
+        next_day = (
+            await client.get(
+                "/api/admin/daily-totals", params={"day": "2026-12-07"}, headers=auth("admin")
+            )
+        ).json()
+        assert next_day["payments_count"] == 1
+        assert next_day["fees_earned"] == "2.50"
