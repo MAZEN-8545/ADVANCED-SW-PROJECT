@@ -4,6 +4,7 @@ Transaction contract: services never commit or roll back. The caller owns the tr
 so admin edits and future audit rows can share one atomic commit.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.biller_catalog.errors import (
     BillerCodeAlreadyExistsError,
+    BillerInactiveError,
     BillerNotFoundError,
     CatalogError,
     InputFieldNameAlreadyExistsError,
@@ -33,8 +35,11 @@ from app.biller_catalog.errors import (
     InvalidServiceIdentifierFieldError,
     InvalidServiceNameError,
     InvalidServicePublicIdError,
+    MissingInputFieldError,
+    ServiceInactiveError,
     ServiceNotFoundError,
     ServicePublicIdAlreadyExistsError,
+    UnknownInputFieldError,
 )
 from app.biller_catalog.models import (
     Biller,
@@ -93,6 +98,20 @@ class BillerView:
     name: str
     category: BillerCategory
     services: tuple[ServiceView, ...]
+
+
+@dataclass(frozen=True)
+class ResolvedService:
+    public_id: str
+    name: str
+    biller_code: str
+    biller_name: str
+    identifier_field: str
+    customer_identifier: str
+    customer_sets_amount: bool
+    min_amount: Decimal
+    max_amount: Decimal
+    fields: dict[str, str]
 
 
 class CatalogService:
@@ -463,6 +482,61 @@ class CatalogService:
                 services=tuple(services[biller.id]),
             )
             for biller in billers.values()
+        )
+
+    def resolve_service(self, public_id: str, fields: Mapping[str, str]) -> ResolvedService:
+        """Resolve a payable service by public id and validate its customer inputs."""
+        row = self._session.execute(
+            select(BillerService, Biller)
+            .join(Biller, Biller.id == BillerService.biller_id)
+            .where(BillerService.public_id == public_id)
+        ).one_or_none()
+        if row is None:
+            raise ServiceNotFoundError("service not found")
+
+        service, biller = row
+        if not biller.active:
+            raise BillerInactiveError("biller is inactive")
+        if not service.active:
+            raise ServiceInactiveError("service is inactive")
+
+        definitions = self._session.scalars(
+            select(ServiceInputField)
+            .where(ServiceInputField.service_id == service.id)
+            .order_by(ServiceInputField.display_order, ServiceInputField.name)
+        ).all()
+
+        known_names = {definition.name for definition in definitions}
+        known_names.add(service.identifier_field)
+        unknown_names = sorted(name for name in fields if name not in known_names)
+        if unknown_names:
+            raise UnknownInputFieldError(f"unknown input field: {unknown_names[0]}")
+
+        validated: dict[str, str] = {}
+        for definition in definitions:
+            value = (fields.get(definition.name) or "").strip()
+            if not value:
+                if definition.is_required:
+                    raise MissingInputFieldError(f"{definition.name} is required")
+                continue
+            validated[definition.name] = value
+
+        identifier_value = (fields.get(service.identifier_field) or "").strip()
+        if not identifier_value:
+            raise MissingInputFieldError(f"{service.identifier_field} is required")
+        validated[service.identifier_field] = identifier_value
+
+        return ResolvedService(
+            public_id=service.public_id,
+            name=service.name,
+            biller_code=biller.code,
+            biller_name=biller.name,
+            identifier_field=service.identifier_field,
+            customer_identifier=validated[service.identifier_field],
+            customer_sets_amount=service.customer_sets_amount,
+            min_amount=service.min_amount,
+            max_amount=service.max_amount,
+            fields=validated,
         )
 
     def _require_biller(self, biller_id: UUID) -> Biller:

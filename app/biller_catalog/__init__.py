@@ -6,6 +6,7 @@ Keep the public interface small: other modules import only from here.
 
 from app.biller_catalog.errors import (
     BillerCodeAlreadyExistsError,
+    BillerInactiveError,
     BillerNotFoundError,
     CatalogError,
     InputFieldNameAlreadyExistsError,
@@ -22,18 +23,23 @@ from app.biller_catalog.errors import (
     InvalidServiceIdentifierFieldError,
     InvalidServiceNameError,
     InvalidServicePublicIdError,
+    MissingInputFieldError,
+    ServiceInactiveError,
     ServiceNotFoundError,
     ServicePublicIdAlreadyExistsError,
+    UnknownInputFieldError,
 )
 from app.biller_catalog.service import (
     BillerView,
     CatalogService,
     InputFieldView,
+    ResolvedService,
     ServiceView,
 )
 
 __all__ = [
     "BillerCodeAlreadyExistsError",
+    "BillerInactiveError",
     "BillerNotFoundError",
     "BillerView",
     "CatalogError",
@@ -53,7 +59,11 @@ __all__ = [
     "InvalidServiceIdentifierFieldError",
     "InvalidServiceNameError",
     "InvalidServicePublicIdError",
+    "MissingInputFieldError",
+    "ResolvedService",
+    "ServiceInactiveError",
     "ServiceNotFoundError",
     "ServicePublicIdAlreadyExistsError",
     "ServiceView",
+    "UnknownInputFieldError",
 ]

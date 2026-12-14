@@ -13,6 +13,22 @@ class ServiceNotFoundError(CatalogError):
     """No biller service exists for the requested id."""
 
 
+class BillerInactiveError(CatalogError):
+    """The biller is disabled and cannot accept new payments."""
+
+
+class ServiceInactiveError(CatalogError):
+    """The service is disabled and cannot accept new payments."""
+
+
+class MissingInputFieldError(CatalogError):
+    """A required customer input value is missing or empty."""
+
+
+class UnknownInputFieldError(CatalogError):
+    """A supplied input name is not configured for the service."""
+
+
 class InputFieldNotFoundError(CatalogError):
     """No service input field exists for the requested id."""
 
