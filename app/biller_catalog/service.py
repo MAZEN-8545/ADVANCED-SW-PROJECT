@@ -104,12 +104,17 @@ class CatalogService:
         if biller is None:
             raise BillerNotFoundError("biller not found")
 
-        if name is not None:
-            biller.name = _biller_name(name)
-        if category is not None:
-            biller.category = _biller_category(category)
-        if integration_style is not _UNSET:
-            biller.integration_style = _integration_style(integration_style)
+        new_name = _biller_name(name) if name is not None else None
+        new_category = _biller_category(category) if category is not None else None
+        style_supplied = integration_style is not _UNSET
+        new_style = _integration_style(integration_style) if style_supplied else None
+
+        if new_name is not None:
+            biller.name = new_name
+        if new_category is not None:
+            biller.category = new_category
+        if style_supplied:
+            biller.integration_style = new_style
 
         biller.updated_at = datetime.now(UTC)
         self._session.flush()
