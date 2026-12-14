@@ -239,6 +239,17 @@ class CatalogService:
         self._session.flush()
         return service
 
+    def set_service_active(self, service_id: UUID, is_active: bool) -> BillerService:
+        """Enable or disable a service without touching its biller or siblings."""
+        service = self._require_service(service_id)
+
+        if service.active is not is_active:
+            service.active = is_active
+            service.updated_at = datetime.now(UTC)
+            self._session.flush()
+
+        return service
+
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)
         if biller is None:
