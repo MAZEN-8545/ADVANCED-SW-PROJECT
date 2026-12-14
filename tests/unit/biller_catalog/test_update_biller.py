@@ -113,6 +113,54 @@ def test_update_biller_rejects_unknown_integration_styles(db_session, style):
     assert biller.integration_style is IntegrationStyle.REST_SYNC
 
 
+def test_invalid_category_does_not_leave_the_name_modified(db_session):
+    biller = _create(db_session)
+
+    with pytest.raises(InvalidBillerCategoryError):
+        CatalogService(db_session).update_biller(
+            biller.id, name="ElectroCo Egypt", category="SOLAR"
+        )
+
+    assert biller.name == "ElectroCo"
+    assert biller.category is BillerCategory.ELECTRICITY
+
+
+def test_invalid_integration_style_does_not_leave_the_name_modified(db_session):
+    biller = _create(db_session)
+
+    with pytest.raises(InvalidIntegrationStyleError):
+        CatalogService(db_session).update_biller(
+            biller.id, name="ElectroCo Egypt", integration_style="XML"
+        )
+
+    assert biller.name == "ElectroCo"
+    assert biller.integration_style is IntegrationStyle.REST_SYNC
+
+
+def test_session_remains_usable_after_validation_errors(db_session):
+    biller = _create(db_session)
+    service = CatalogService(db_session)
+
+    with pytest.raises(InvalidBillerCategoryError):
+        service.update_biller(biller.id, name="Should not save", category="SOLAR")
+    with pytest.raises(InvalidIntegrationStyleError):
+        service.update_biller(biller.id, name="Should not save", integration_style="XML")
+
+    updated = service.update_biller(
+        biller.id,
+        name="ElectroCo Egypt",
+        category=BillerCategory.WATER,
+        integration_style=IntegrationStyle.SOAP_XML,
+    )
+    db_session.expire_all()
+    stored = db_session.get(Biller, biller.id)
+
+    assert updated.name == "ElectroCo Egypt"
+    assert stored.name == "ElectroCo Egypt"
+    assert stored.category is BillerCategory.WATER
+    assert stored.integration_style is IntegrationStyle.SOAP_XML
+
+
 def test_omitted_fields_keep_their_current_values(db_session):
     biller = _create(db_session)
 
