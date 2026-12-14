@@ -8,7 +8,7 @@ covered by later TDD slices.
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import Numeric, func, select
+from sqlalchemy import Numeric, func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from app.biller_catalog.models import (
@@ -199,6 +199,50 @@ def test_input_fields_keep_their_display_order(db_session):
     assert ordered == ["meter_number", "phone_number"]
 
 
+def test_display_order_cannot_be_negative(db_session):
+    _, service = _biller_with_service(db_session)
+    db_session.add(_field(service, display_order=-1))
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
+def test_input_fields_are_required_by_default(db_session):
+    _, service = _biller_with_service(db_session)
+    db_session.add(_field(service))
+    db_session.flush()
+    db_session.expire_all()
+
+    stored = db_session.scalars(select(ServiceInputField)).one()
+
+    assert stored.is_required is True
+
+
+def test_database_marks_input_fields_required_by_default(db_session):
+    _, service = _biller_with_service(db_session)
+    db_session.execute(
+        insert(ServiceInputField.__table__).values(
+            service_id=service.id,
+            name="meter_number",
+            label="Meter number",
+            display_order=0,
+        )
+    )
+
+    assert db_session.scalar(select(ServiceInputField.is_required)) is True
+
+
+def test_input_field_can_be_optional(db_session):
+    _, service = _biller_with_service(db_session)
+    db_session.add(_field(service, is_required=False))
+    db_session.flush()
+    db_session.expire_all()
+
+    stored = db_session.scalars(select(ServiceInputField)).one()
+
+    assert stored.is_required is False
+
+
 def test_soft_disable_keeps_biller_and_service_records(db_session):
     biller, service = _biller_with_service(db_session)
     db_session.add(_field(service))
@@ -243,6 +287,19 @@ def test_biller_code_is_unique(db_session):
 
     with pytest.raises(IntegrityError):
         db_session.flush()
+
+
+def test_biller_can_be_saved_without_an_integration_style(db_session):
+    biller = Biller(code="TOPUPNET", name="TopUpNet", category=BillerCategory.MOBILE)
+    db_session.add(biller)
+    db_session.flush()
+    db_session.expire_all()
+
+    stored = db_session.get(Biller, biller.id)
+
+    assert stored is not None
+    assert stored.integration_style is None
+    assert Biller.__table__.c.integration_style.nullable is True
 
 
 def test_customer_sets_amount_defaults_to_biller_priced(db_session):
