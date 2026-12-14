@@ -100,9 +100,7 @@ class CatalogService:
         Omitted arguments keep their stored value. An explicit
         ``integration_style=None`` clears it, which is why the sentinel exists.
         """
-        biller = self._session.get(Biller, biller_id)
-        if biller is None:
-            raise BillerNotFoundError("biller not found")
+        biller = self._require_biller(biller_id)
 
         new_name = _biller_name(name) if name is not None else None
         new_category = _biller_category(category) if category is not None else None
@@ -118,6 +116,23 @@ class CatalogService:
 
         biller.updated_at = datetime.now(UTC)
         self._session.flush()
+        return biller
+
+    def set_biller_active(self, biller_id: UUID, is_active: bool) -> Biller:
+        """Enable or disable a biller without changing its services."""
+        biller = self._require_biller(biller_id)
+
+        if biller.active is not is_active:
+            biller.active = is_active
+            biller.updated_at = datetime.now(UTC)
+            self._session.flush()
+
+        return biller
+
+    def _require_biller(self, biller_id: UUID) -> Biller:
+        biller = self._session.get(Biller, biller_id)
+        if biller is None:
+            raise BillerNotFoundError("biller not found")
         return biller
 
     def _biller_id_for_code(self, code: str) -> UUID | None:
