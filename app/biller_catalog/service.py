@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TypeVar
 from uuid import UUID
 
@@ -113,7 +114,7 @@ class ResolvedService:
     customer_sets_amount: bool
     min_amount: Decimal
     max_amount: Decimal
-    fields: dict[str, str]
+    fields: Mapping[str, str]
 
 
 class CatalogService:
@@ -539,7 +540,7 @@ class CatalogService:
             customer_sets_amount=service.customer_sets_amount,
             min_amount=service.min_amount,
             max_amount=service.max_amount,
-            fields=validated,
+            fields=MappingProxyType(validated),
         )
 
     def resolve_payable(self, service_id: str, fields: Mapping[str, str]) -> PayableService:
