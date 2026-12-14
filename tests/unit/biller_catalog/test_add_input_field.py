@@ -99,6 +99,20 @@ def test_add_input_field_can_be_optional(db_session):
     assert _stored(db_session, field.id).is_required is False
 
 
+@pytest.mark.parametrize(
+    "is_required",
+    [1, 0, "true", "false", None, 1.0, 0.0, []],
+)
+def test_add_input_field_rejects_non_boolean_is_required(db_session, is_required):
+    service = _create_service(db_session)
+
+    with pytest.raises(CatalogError) as excinfo:
+        _add(db_session, service, is_required=is_required)
+
+    _assert_error(excinfo, "InvalidInputFieldRequiredError")
+    assert _field_count(db_session) == 0
+
+
 def test_add_input_field_strips_name_and_label_whitespace(db_session):
     service = _create_service(db_session)
 
