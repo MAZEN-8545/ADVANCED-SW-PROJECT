@@ -118,6 +118,25 @@ def test_resolve_service_returns_active_service_details(db_session):
     }
 
 
+def test_resolved_fields_cannot_be_modified(db_session):
+    _standard_service(db_session)
+    resolved = _resolve(db_session, meter_number="12345", phone_number="01000000000")
+
+    with pytest.raises(TypeError):
+        resolved.fields["meter_number"] = "99999"
+
+
+def test_resolved_fields_remain_equal_to_a_dictionary(db_session):
+    _standard_service(db_session)
+    resolved = _resolve(db_session, meter_number="12345", phone_number="01000000000")
+
+    assert resolved.fields["meter_number"] == "12345"
+    assert resolved.fields == {
+        "meter_number": "12345",
+        "phone_number": "01000000000",
+    }
+
+
 def test_resolve_service_returns_customer_sets_amount(db_session):
     biller = _biller(
         db_session,
