@@ -156,6 +156,49 @@ def test_maximum_amount_may_equal_the_minimum(db_session):
     assert service.max_amount == service.min_amount
 
 
+def test_minimum_amount_with_more_than_two_decimal_places_is_rejected(db_session):
+    with pytest.raises(InvalidServiceAmountError):
+        _create(db_session, min_amount=Decimal("5.001"))
+
+    assert _service_count(db_session) == 0
+
+
+def test_maximum_amount_with_more_than_two_decimal_places_is_rejected(db_session):
+    with pytest.raises(InvalidServiceAmountError):
+        _create(db_session, min_amount=Decimal("5.00"), max_amount=Decimal("10.999"))
+
+    assert _service_count(db_session) == 0
+
+
+def test_amounts_with_trailing_zeros_are_accepted(db_session):
+    service = _create(db_session, min_amount=Decimal("5.000"), max_amount=Decimal("10.000"))
+
+    assert service.min_amount == Decimal("5.000")
+    assert service.max_amount == Decimal("10.000")
+
+
+def test_two_decimal_amounts_are_accepted(db_session):
+    service = _create(db_session, min_amount=Decimal("5.01"), max_amount=Decimal("10.99"))
+
+    assert service.min_amount == Decimal("5.01")
+    assert service.max_amount == Decimal("10.99")
+
+
+def test_maximum_amount_exceeding_numeric_14_2_is_rejected(db_session):
+    with pytest.raises(InvalidServiceAmountError):
+        _create(db_session, max_amount=Decimal("1000000000000.00"))
+
+    assert _service_count(db_session) == 0
+
+
+def test_largest_numeric_14_2_amount_is_accepted(db_session):
+    max_amount = Decimal("999999999999.99")
+
+    service = _create(db_session, max_amount=max_amount)
+
+    assert service.max_amount == max_amount
+
+
 @pytest.mark.parametrize(
     "amount",
     [Decimal("NaN"), Decimal("Infinity"), Decimal("-Infinity")],
