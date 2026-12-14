@@ -25,6 +25,7 @@ from app.biller_catalog.errors import (
     InvalidInputFieldDisplayOrderError,
     InvalidInputFieldLabelError,
     InvalidInputFieldNameError,
+    InvalidInputFieldRequiredError,
     InvalidIntegrationStyleError,
     InvalidServiceAmountError,
     InvalidServiceIdentifierFieldError,
@@ -281,6 +282,7 @@ class CatalogService:
         name = _input_field_name(name)
         label = _input_field_label(label)
         display_order = _display_order(display_order)
+        is_required = _input_field_required(is_required)
 
         duplicate_error = "input field name already registered"
         if self._input_field_id_for_name(service_id, name) is not None:
@@ -433,6 +435,12 @@ def _input_field_label(value: str) -> str:
 def _display_order(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise InvalidInputFieldDisplayOrderError("display order must be a non-negative integer")
+    return value
+
+
+def _input_field_required(value: bool) -> bool:
+    if not isinstance(value, bool):
+        raise InvalidInputFieldRequiredError("is_required must be a boolean")
     return value
 
 

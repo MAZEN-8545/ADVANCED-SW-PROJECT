@@ -65,5 +65,9 @@ class InvalidInputFieldDisplayOrderError(CatalogError):
     """The display order is not a non-negative integer."""
 
 
+class InvalidInputFieldRequiredError(CatalogError):
+    """The required flag is not a boolean."""
+
+
 class InputFieldNameAlreadyExistsError(CatalogError):
     """The input field name already belongs to another field of the service."""
