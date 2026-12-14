@@ -4,6 +4,7 @@ Transaction contract: services never commit or roll back. The caller owns the tr
 so admin edits and future audit rows can share one atomic commit.
 """
 
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import TypeVar
 from uuid import UUID
@@ -14,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.biller_catalog.errors import (
     BillerCodeAlreadyExistsError,
+    BillerNotFoundError,
     CatalogError,
     InvalidBillerCategoryError,
     InvalidBillerCodeError,
@@ -26,6 +28,18 @@ _CODE_MAX_LENGTH = 32
 _NAME_MAX_LENGTH = 120
 
 _EnumMember = TypeVar("_EnumMember", bound=StrEnum)
+
+
+class _UnsetType:
+    """Marker that distinguishes an omitted argument from an explicit None."""
+
+    __slots__ = ()
+
+    def __repr__(self) -> str:
+        return "UNSET"
+
+
+_UNSET = _UnsetType()
 
 
 class CatalogService:
@@ -71,6 +85,34 @@ class CatalogService:
                 raise BillerCodeAlreadyExistsError("biller code already registered") from error
             raise
 
+        return biller
+
+    def update_biller(
+        self,
+        biller_id: UUID,
+        *,
+        name: str | None = None,
+        category: BillerCategory | None = None,
+        integration_style: IntegrationStyle | None | _UnsetType = _UNSET,
+    ) -> Biller:
+        """Update editable biller fields; the code never changes.
+
+        Omitted arguments keep their stored value. An explicit
+        ``integration_style=None`` clears it, which is why the sentinel exists.
+        """
+        biller = self._session.get(Biller, biller_id)
+        if biller is None:
+            raise BillerNotFoundError("biller not found")
+
+        if name is not None:
+            biller.name = _biller_name(name)
+        if category is not None:
+            biller.category = _biller_category(category)
+        if integration_style is not _UNSET:
+            biller.integration_style = _integration_style(integration_style)
+
+        biller.updated_at = datetime.now(UTC)
+        self._session.flush()
         return biller
 
     def _biller_id_for_code(self, code: str) -> UUID | None:

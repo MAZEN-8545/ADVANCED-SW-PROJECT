@@ -5,6 +5,10 @@ class CatalogError(Exception):
     """Base class for every Catalog error."""
 
 
+class BillerNotFoundError(CatalogError):
+    """No biller exists for the requested id."""
+
+
 class InvalidBillerCodeError(CatalogError):
     """The biller code is missing or outside the accepted length."""
 
