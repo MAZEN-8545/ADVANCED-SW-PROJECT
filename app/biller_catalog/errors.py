@@ -27,3 +27,23 @@ class InvalidIntegrationStyleError(CatalogError):
 
 class BillerCodeAlreadyExistsError(CatalogError):
     """The biller code already belongs to another biller."""
+
+
+class InvalidServicePublicIdError(CatalogError):
+    """The service public id is missing or outside the accepted length."""
+
+
+class InvalidServiceNameError(CatalogError):
+    """The service name is missing or outside the accepted length."""
+
+
+class InvalidServiceIdentifierFieldError(CatalogError):
+    """The identifier field is missing or outside the accepted length."""
+
+
+class InvalidServiceAmountError(CatalogError):
+    """A service amount is not finite or the limits are inconsistent."""
+
+
+class ServicePublicIdAlreadyExistsError(CatalogError):
+    """The service public id already belongs to another service."""

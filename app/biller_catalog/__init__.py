@@ -12,6 +12,11 @@ from app.biller_catalog.errors import (
     InvalidBillerCodeError,
     InvalidBillerNameError,
     InvalidIntegrationStyleError,
+    InvalidServiceAmountError,
+    InvalidServiceIdentifierFieldError,
+    InvalidServiceNameError,
+    InvalidServicePublicIdError,
+    ServicePublicIdAlreadyExistsError,
 )
 from app.biller_catalog.service import CatalogService
 
@@ -24,4 +29,9 @@ __all__ = [
     "InvalidBillerCodeError",
     "InvalidBillerNameError",
     "InvalidIntegrationStyleError",
+    "InvalidServiceAmountError",
+    "InvalidServiceIdentifierFieldError",
+    "InvalidServiceNameError",
+    "InvalidServicePublicIdError",
+    "ServicePublicIdAlreadyExistsError",
 ]
