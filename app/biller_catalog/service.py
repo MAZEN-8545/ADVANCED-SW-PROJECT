@@ -4,6 +4,7 @@ Transaction contract: services never commit or roll back. The caller owns the tr
 so admin edits and future audit rows can share one atomic commit.
 """
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
@@ -66,6 +67,32 @@ class _UnsetType:
 
 
 _UNSET = _UnsetType()
+
+
+@dataclass(frozen=True)
+class InputFieldView:
+    name: str
+    label: str
+    display_order: int
+    is_required: bool
+
+
+@dataclass(frozen=True)
+class ServiceView:
+    public_id: str
+    name: str
+    min_amount: Decimal
+    max_amount: Decimal
+    customer_sets_amount: bool
+    input_fields: tuple[InputFieldView, ...]
+
+
+@dataclass(frozen=True)
+class BillerView:
+    code: str
+    name: str
+    category: BillerCategory
+    services: tuple[ServiceView, ...]
 
 
 class CatalogService:
@@ -378,6 +405,65 @@ class CatalogService:
         self._session.delete(field)
         self._session.flush()
         return field
+
+    def list_active_billers(self) -> tuple[BillerView, ...]:
+        """Return the customer-facing catalog with only active billers and services."""
+        rows = self._session.execute(
+            select(Biller, BillerService)
+            .outerjoin(
+                BillerService,
+                (BillerService.biller_id == Biller.id) & (BillerService.active.is_(True)),
+            )
+            .where(Biller.active.is_(True))
+            .order_by(Biller.code, BillerService.public_id)
+        ).all()
+
+        service_ids = [service.id for _, service in rows if service is not None]
+        fields_by_service: dict[UUID, list[InputFieldView]] = {
+            service_id: [] for service_id in service_ids
+        }
+        if service_ids:
+            fields = self._session.scalars(
+                select(ServiceInputField)
+                .where(ServiceInputField.service_id.in_(service_ids))
+                .order_by(ServiceInputField.display_order, ServiceInputField.name)
+            )
+            for field in fields:
+                fields_by_service[field.service_id].append(
+                    InputFieldView(
+                        name=field.name,
+                        label=field.label,
+                        display_order=field.display_order,
+                        is_required=field.is_required,
+                    )
+                )
+
+        billers: dict[UUID, Biller] = {}
+        services: dict[UUID, list[ServiceView]] = {}
+        for biller, service in rows:
+            billers[biller.id] = biller
+            biller_services = services.setdefault(biller.id, [])
+            if service is not None:
+                biller_services.append(
+                    ServiceView(
+                        public_id=service.public_id,
+                        name=service.name,
+                        min_amount=service.min_amount,
+                        max_amount=service.max_amount,
+                        customer_sets_amount=service.customer_sets_amount,
+                        input_fields=tuple(fields_by_service[service.id]),
+                    )
+                )
+
+        return tuple(
+            BillerView(
+                code=biller.code,
+                name=biller.name,
+                category=biller.category,
+                services=tuple(services[biller.id]),
+            )
+            for biller in billers.values()
+        )
 
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)

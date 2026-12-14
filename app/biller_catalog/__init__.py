@@ -25,15 +25,22 @@ from app.biller_catalog.errors import (
     ServiceNotFoundError,
     ServicePublicIdAlreadyExistsError,
 )
-from app.biller_catalog.service import CatalogService
+from app.biller_catalog.service import (
+    BillerView,
+    CatalogService,
+    InputFieldView,
+    ServiceView,
+)
 
 __all__ = [
     "BillerCodeAlreadyExistsError",
     "BillerNotFoundError",
+    "BillerView",
     "CatalogError",
     "CatalogService",
     "InputFieldNameAlreadyExistsError",
     "InputFieldNotFoundError",
+    "InputFieldView",
     "InvalidBillerCategoryError",
     "InvalidBillerCodeError",
     "InvalidBillerNameError",
@@ -48,4 +55,5 @@ __all__ = [
     "InvalidServicePublicIdError",
     "ServiceNotFoundError",
     "ServicePublicIdAlreadyExistsError",
+    "ServiceView",
 ]
