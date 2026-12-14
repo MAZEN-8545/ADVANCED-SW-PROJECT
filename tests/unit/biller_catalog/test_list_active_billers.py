@@ -165,6 +165,28 @@ def test_list_includes_biller_and_service_configuration(db_session):
     assert service_view.input_fields[0].is_required is True
 
 
+def test_list_includes_configured_validation_patterns(db_session):
+    biller = _biller(db_session)
+    service = _service(db_session, biller)
+    field = _field(db_session, service)
+    field.validation_pattern = "^[0-9]{6}$"
+    db_session.flush()
+
+    view = _list(db_session)[0].services[0].input_fields[0]
+
+    assert view.validation_pattern == "^[0-9]{6}$"
+
+
+def test_list_returns_none_for_absent_validation_patterns(db_session):
+    biller = _biller(db_session)
+    service = _service(db_session, biller)
+    _field(db_session, service)
+
+    view = _list(db_session)[0].services[0].input_fields[0]
+
+    assert view.validation_pattern is None
+
+
 def test_billers_are_ordered_by_code(db_session):
     _biller(db_session, code="TOPUPNET", name="TopUpNet", category=BillerCategory.MOBILE)
     _biller(db_session, code="ELECTROCO", name="ElectroCo")
