@@ -26,6 +26,7 @@ from app.biller_catalog.errors import (
     InvalidServiceIdentifierFieldError,
     InvalidServiceNameError,
     InvalidServicePublicIdError,
+    ServiceNotFoundError,
     ServicePublicIdAlreadyExistsError,
 )
 from app.biller_catalog.models import Biller, BillerCategory, BillerService, IntegrationStyle
@@ -163,10 +164,7 @@ class CatalogService:
         identifier_field = _identifier_field(identifier_field)
         min_amount = _service_amount(min_amount, "minimum amount")
         max_amount = _service_amount(max_amount, "maximum amount")
-        if min_amount <= 0:
-            raise InvalidServiceAmountError("minimum amount must be greater than zero")
-        if max_amount < min_amount:
-            raise InvalidServiceAmountError("maximum amount cannot be below the minimum amount")
+        _validate_amount_range(min_amount, max_amount)
 
         if self._service_id_for_public_id(public_id) is not None:
             raise ServicePublicIdAlreadyExistsError("service public id already registered")
@@ -193,11 +191,65 @@ class CatalogService:
 
         return service
 
+    def update_service(
+        self,
+        service_id: UUID,
+        *,
+        name: str | None = None,
+        identifier_field: str | None = None,
+        min_amount: Decimal | None = None,
+        max_amount: Decimal | None = None,
+        customer_sets_amount: bool | _UnsetType = _UNSET,
+    ) -> BillerService:
+        """Update editable service fields; public id and biller never change.
+
+        Every supplied value is validated before any assignment, so a caller that
+        catches a validation error cannot commit a partial update.
+        """
+        service = self._require_service(service_id)
+
+        new_name = _service_name(name) if name is not None else None
+        new_identifier_field = (
+            _identifier_field(identifier_field) if identifier_field is not None else None
+        )
+        new_min_amount = (
+            _service_amount(min_amount, "minimum amount") if min_amount is not None else None
+        )
+        new_max_amount = (
+            _service_amount(max_amount, "maximum amount") if max_amount is not None else None
+        )
+        customer_sets_supplied = customer_sets_amount is not _UNSET
+
+        effective_min = new_min_amount if new_min_amount is not None else service.min_amount
+        effective_max = new_max_amount if new_max_amount is not None else service.max_amount
+        _validate_amount_range(effective_min, effective_max)
+
+        if new_name is not None:
+            service.name = new_name
+        if new_identifier_field is not None:
+            service.identifier_field = new_identifier_field
+        if new_min_amount is not None:
+            service.min_amount = new_min_amount
+        if new_max_amount is not None:
+            service.max_amount = new_max_amount
+        if customer_sets_supplied:
+            service.customer_sets_amount = customer_sets_amount
+
+        service.updated_at = datetime.now(UTC)
+        self._session.flush()
+        return service
+
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)
         if biller is None:
             raise BillerNotFoundError("biller not found")
         return biller
+
+    def _require_service(self, service_id: UUID) -> BillerService:
+        service = self._session.get(BillerService, service_id)
+        if service is None:
+            raise ServiceNotFoundError("service not found")
+        return service
 
     def _biller_id_for_code(self, code: str) -> UUID | None:
         return self._session.scalar(select(Biller.id).where(Biller.code == code))
@@ -304,3 +356,10 @@ def _service_amount(value: Decimal, label: str) -> Decimal:
     if amount != quantized:
         raise InvalidServiceAmountError(scale_error)
     return amount
+
+
+def _validate_amount_range(min_amount: Decimal, max_amount: Decimal) -> None:
+    if min_amount <= 0:
+        raise InvalidServiceAmountError("minimum amount must be greater than zero")
+    if max_amount < min_amount:
+        raise InvalidServiceAmountError("maximum amount cannot be below the minimum amount")
