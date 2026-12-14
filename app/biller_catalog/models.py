@@ -76,7 +76,8 @@ class Biller(Base):
     code: Mapped[str] = mapped_column(String(32))
     name: Mapped[str] = mapped_column(String(120))
     category: Mapped[BillerCategory] = mapped_column(_enum(BillerCategory, 20))
-    integration_style: Mapped[IntegrationStyle] = mapped_column(_enum(IntegrationStyle, 24))
+    # A biller can be registered before its integration style is chosen, so this is optional.
+    integration_style: Mapped[IntegrationStyle | None] = mapped_column(_enum(IntegrationStyle, 24))
     active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -113,11 +114,14 @@ class BillerService(Base):
 
 
 class ServiceInputField(Base):
-    """One input the customer supplies for a service, kept in display order."""
+    """One customer input for a service, in display order; required unless marked optional."""
 
     __tablename__ = "service_input_fields"
     __table_args__ = (
         UniqueConstraint("service_id", "name", name="uq_service_input_fields_service_id_name"),
+        CheckConstraint(
+            "display_order >= 0", name="ck_service_input_fields_display_order_non_negative"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -128,3 +132,4 @@ class ServiceInputField(Base):
     label: Mapped[str] = mapped_column(String(120))
     validation_pattern: Mapped[str | None] = mapped_column(String(255))
     display_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    is_required: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
