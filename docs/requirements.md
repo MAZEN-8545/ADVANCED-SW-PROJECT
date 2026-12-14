@@ -415,6 +415,7 @@ Questions the AI raised when asked "what is unclear in this brief?", plus ones t
 - The ElectroCo v2 change request (piasters, signed requests, new field names) is a Phase 2 item. Phase 1 designs the adapter boundary so that only the ElectroCo integration changes.
 - Business-rule values (section 2.6 of the brief) live in `config/business_rules.yaml` as defaults and move to database-backed configuration for FR-24.
 - Open item for Phase 2: the final broker choice (RabbitMQ or Redis) will be recorded in an ADR.
+- Audit (US-30, FR-25, NFR-5): the shared append-only `audit_log` and the payment/refund wiring are implemented (ADR 004). Wallet top-ups, Catalog and configuration admin actions still need to call the same `record_audit` seam for full coverage.
 
 
 ## Appendix A: use-case overview diagram

@@ -151,6 +151,16 @@ class RefundResponse(BaseModel):
     refunded_amount: Decimal | None
 
 
+class AuditResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    occurred_at: Timestamp
+    actor_id: UUID | None
+    actor_role: str
+    action: str
+    reason: str | None
+    details: dict
+
+
 class SupportResponse(BaseModel):
     payment: PaymentResponse
     payer_id: UUID
@@ -158,6 +168,7 @@ class SupportResponse(BaseModel):
     ledger_entries: list[dict]
     notifications: list[dict]
     refund: RefundResponse | None
+    audit: list[AuditResponse]
 
 
 class Callback(BaseModel):
@@ -211,6 +222,11 @@ def events(reference: UUID, payer: Payer, service: Service, limit: Limit = 20, o
 @router.get("/support/payments/{reference}", response_model=SupportResponse)
 def support_search(reference: UUID, _staff: Support, service: Service):
     return records.support_details(service, reference)
+
+
+@router.get("/support/payments/{reference}/audit", response_model=list[AuditResponse])
+def support_audit(reference: UUID, _staff: Support, service: Service):
+    return records.payment_audit(service, reference)
 
 
 @router.post("/payments/{reference}/refund-requests", response_model=RefundResponse)

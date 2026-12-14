@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.shared.audit import record_audit
 
 from .config import PaymentRules
 from .contracts import (
@@ -32,6 +33,15 @@ S = PaymentStatus
 CENT = Decimal("0.01")
 MAX_MONEY = Decimal("999999999999.99")
 RESULT_STATES = {S.SENT_TO_BILLER, S.UNKNOWN}
+AUDIT_ACTIONS = {
+    S.FUNDS_HELD: "PAYMENT_FUNDS_HELD",
+    S.SENT_TO_BILLER: "PAYMENT_SENT_TO_BILLER",
+    S.COMPLETED: "PAYMENT_COMPLETED",
+    S.FAILED: "PAYMENT_FAILED",
+    S.UNKNOWN: "PAYMENT_UNKNOWN",
+    S.REJECTED: "PAYMENT_REJECTED",
+    S.REFUNDED: "PAYMENT_REFUNDED",
+}
 
 
 def utc_now() -> datetime:
@@ -93,22 +103,40 @@ class PaymentService:
         target: S,
         source: str,
         reason: str,
+        *,
+        actor: Principal | None = None,
     ) -> None:
         state = PaymentState(payment.status)
         state.transition_to(target)
+        previous = payment.status
         self.add_event(
             session,
             payment,
             "STATUS_CHANGE",
             source,
             reason,
-            previous=payment.status,
+            previous=previous,
             target=state.status,
         )
         payment.status = state.status
         payment.updated_at = self.clock()
         if target != S.REFUNDED:
             payment.reason = reason
+        record_audit(
+            session,
+            actor_id=actor.account_id if actor else None,
+            actor_role=actor.role if actor else "system",
+            action=AUDIT_ACTIONS.get(target, f"PAYMENT_{target.name}"),
+            reason=reason,
+            object_type="payment",
+            object_id=payment.reference,
+            details={
+                "from_status": previous.value,
+                "to_status": target.value,
+                "source": source,
+            },
+            occurred_at=payment.updated_at,
+        )
 
     def _notice(self, session: Session, payment: Payment, kind: str) -> None:
         session.add(
@@ -262,7 +290,7 @@ class PaymentService:
                 return replay
             raise
         if created and payment.status == S.FUNDS_HELD:
-            return await self.send(payment.reference)
+            return await self.send(payment.reference, actor=payer)
         return payment
 
     def _reserve(self, payer: Principal, inquiry: BillInquiry, key: str) -> tuple[Payment, bool]:
@@ -311,12 +339,16 @@ class PaymentService:
             ):
                 rejection = "insufficient funds"
             if rejection is None:
-                self._transition(session, payment, S.FUNDS_HELD, "payment", "funds held")
+                self._transition(
+                    session, payment, S.FUNDS_HELD, "payment", "funds held", actor=payer
+                )
             else:
-                self._transition(session, payment, S.REJECTED, "payment", rejection)
+                self._transition(session, payment, S.REJECTED, "payment", rejection, actor=payer)
             return payment, True
 
-    def _mark_sent(self, reference: UUID) -> tuple[Payment, BillerRequest | None]:
+    def _mark_sent(
+        self, reference: UUID, actor: Principal | None = None
+    ) -> tuple[Payment, BillerRequest | None]:
         with self.sessions.begin() as session:
             payment = self.get_payment(session, reference, lock=True)
             if payment.status != S.FUNDS_HELD:
@@ -325,14 +357,21 @@ class PaymentService:
             payment.biller_deadline = self.clock() + timedelta(
                 seconds=self.rules.billers.live_timeout_seconds,
             )
-            self._transition(session, payment, S.SENT_TO_BILLER, "payment", "dispatching to biller")
+            self._transition(
+                session,
+                payment,
+                S.SENT_TO_BILLER,
+                "payment",
+                "dispatching to biller",
+                actor=actor,
+            )
             self.add_event(session, payment, "BILLER_CALL", "payment", operation="pay")
             return payment, BillerRequest(
                 str(reference), inquiry.customer_identifier, payment.amount
             )
 
-    async def send(self, reference: UUID) -> Payment:
-        payment, request = await run_in_threadpool(self._mark_sent, reference)
+    async def send(self, reference: UUID, actor: Principal | None = None) -> Payment:
+        payment, request = await run_in_threadpool(self._mark_sent, reference, actor)
         if request is None:
             return payment
         result = await self.call_biller(
@@ -391,6 +430,7 @@ class PaymentService:
         biller_code: str,
         result: BillerResult,
         source: str,
+        actor: Principal | None = None,
     ) -> None:
         if payment.biller_code != biller_code or str(payment.reference) != result.payment_ref:
             raise PaymentError(409, "biller result does not identify this payment")
@@ -418,12 +458,22 @@ class PaymentService:
                 minutes=self.rules.billers.async_timeout_minutes,
             )
         elif result.status == BillerStatus.UNKNOWN and payment.status == S.SENT_TO_BILLER:
-            self.mark_unknown(session, payment, source, reason or "biller result uncertain")
+            self.mark_unknown(
+                session, payment, source, reason or "biller result uncertain", actor=actor
+            )
         elif result.status in (BillerStatus.SUCCESS, BillerStatus.FAILED):
-            self._settle(session, payment, result.status, source, reason)
+            self._settle(session, payment, result.status, source, reason, actor=actor)
 
-    def mark_unknown(self, session: Session, payment: Payment, source: str, reason: str) -> None:
-        self._transition(session, payment, S.UNKNOWN, source, reason)
+    def mark_unknown(
+        self,
+        session: Session,
+        payment: Payment,
+        source: str,
+        reason: str,
+        *,
+        actor: Principal | None = None,
+    ) -> None:
+        self._transition(session, payment, S.UNKNOWN, source, reason, actor=actor)
         payment.biller_deadline = None
         payment.unknown_at = payment.updated_at
         payment.retry_minutes = list(self.rules.billers.unknown_retry_minutes)
@@ -437,6 +487,8 @@ class PaymentService:
         status: BillerStatus,
         source: str,
         reason: str | None,
+        *,
+        actor: Principal | None = None,
     ) -> None:
         wallet = self.ports.wallet
         wallet.lock_payer(session, payment.payer_id)
@@ -448,12 +500,19 @@ class PaymentService:
                 payment.reference,
                 PaymentFee(payment.fee, payment.commission),
             )
-            self._transition(session, payment, S.COMPLETED, source, "biller confirmed")
+            self._transition(session, payment, S.COMPLETED, source, "biller confirmed", actor=actor)
             self._notice(session, payment, "payment.completed")
         else:
-            self._transition(session, payment, S.FAILED, source, reason or "biller refused payment")
+            self._transition(
+                session,
+                payment,
+                S.FAILED,
+                source,
+                reason or "biller refused payment",
+                actor=actor,
+            )
             wallet.release(session, payment.payer_id, payment.reference, payment.total)
-            self._transition(session, payment, S.REFUNDED, source, "hold released")
+            self._transition(session, payment, S.REFUNDED, source, "hold released", actor=actor)
             self._notice(session, payment, "payment.failed")
         payment.biller_deadline = None
         payment.next_query_at = None

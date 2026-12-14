@@ -5,6 +5,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.shared.audit import AuditEntry, record_audit
+
 from .contracts import PaymentError, PaymentFee, Principal
 from .models import NotificationOutbox, Payment, PaymentEvent, RefundRequest
 from .service import PaymentService
@@ -68,6 +70,14 @@ def support_details(service: PaymentService, reference: UUID) -> dict:
         ).all()
         notifications = service.ports.notifications.history(session, reference)
         delivered_ids = {str(notice.get("id")) for notice in notifications}
+        audit = session.scalars(
+            select(AuditEntry)
+            .where(
+                AuditEntry.object_type == "payment",
+                AuditEntry.object_id == str(reference),
+            )
+            .order_by(AuditEntry.id)
+        ).all()
         return {
             "payment": payment,
             "payer_id": payment.payer_id,
@@ -82,7 +92,22 @@ def support_details(service: PaymentService, reference: UUID) -> dict:
                 ),
             ],
             "refund": session.get(RefundRequest, reference),
+            "audit": audit,
         }
+
+
+def payment_audit(service: PaymentService, reference: UUID) -> list[AuditEntry]:
+    with service.sessions() as session:
+        if session.get(Payment, reference) is None:
+            raise PaymentError(404, "payment not found")
+        return session.scalars(
+            select(AuditEntry)
+            .where(
+                AuditEntry.object_type == "payment",
+                AuditEntry.object_id == str(reference),
+            )
+            .order_by(AuditEntry.id)
+        ).all()
 
 
 def request_refund(
@@ -110,6 +135,17 @@ def request_refund(
             reason,
             actor_id=str(payer.account_id),
             actor_role=payer.role,
+        )
+        record_audit(
+            session,
+            actor_id=payer.account_id,
+            actor_role=payer.role,
+            action="REFUND_REQUESTED",
+            reason=reason,
+            object_type="payment",
+            object_id=reference,
+            details={"amount": str(payment.total)},
+            occurred_at=refund.requested_at,
         )
         return refund
 
@@ -148,5 +184,16 @@ def approve_refund(
             refund.reason,
             actor_id=str(staff.account_id),
             actor_role=staff.role,
+        )
+        record_audit(
+            session,
+            actor_id=staff.account_id,
+            actor_role=staff.role,
+            action="REFUND_APPROVED",
+            reason=refund.reason,
+            object_type="payment",
+            object_id=reference,
+            details={"amount": str(payment.total), "payer_id": str(payment.payer_id)},
+            occurred_at=refund.approved_at,
         )
         return refund

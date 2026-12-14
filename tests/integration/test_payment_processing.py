@@ -42,6 +42,16 @@ SUCCESS = BillerStatus.SUCCESS
 FAILED = BillerStatus.FAILED
 PENDING = BillerStatus.PENDING
 UNKNOWN = BillerStatus.UNKNOWN
+LEDGER_AUDIT = {
+    "HOLD": "PAYMENT_FUNDS_HELD",
+    "CAPTURE": "PAYMENT_COMPLETED",
+    "RELEASE": "PAYMENT_REFUNDED",
+    "REFUND": "REFUND_APPROVED",
+    "FEE": "PAYMENT_COMPLETED",
+    "COMMISSION": "PAYMENT_COMPLETED",
+    "FEE_REVERSAL": "REFUND_APPROVED",
+    "COMMISSION_REVERSAL": "REFUND_APPROVED",
+}
 
 
 class TestPorts:
@@ -572,6 +582,53 @@ async def test_refund_approval_is_atomic_and_keeps_original_completed(payment_en
             "COMMISSION_REVERSAL",
         ]
         assert balance(env, AGENT) == (Decimal("400.00"), Decimal("0.00"))
+
+
+@pytest.mark.asyncio
+async def test_nfr5_every_payment_ledger_entry_has_an_audit_record(payment_env, payment_client):
+    env = payment_env
+    async with payment_client as client:
+        inquiry = (await quote(client, "agent", "topupnet", amount="100")).json()
+        payment = (await pay(client, inquiry["reference"], role="agent")).json()
+        reference = payment["reference"]
+        assert payment["status"] == "Completed"
+        assert (
+            await client.post(
+                f"/api/payments/{reference}/refund-requests",
+                headers=auth("agent"),
+                json={"reason": "wrong number"},
+            )
+        ).is_success
+        assert (
+            await client.post(
+                f"/api/support/payments/{reference}/refund-approval",
+                headers=auth("support"),
+            )
+        ).is_success
+
+        support = (
+            await client.get(f"/api/support/payments/{reference}", headers=auth("support"))
+        ).json()
+        actions = {entry["action"] for entry in support["audit"]}
+        for ledger_entry in support["ledger_entries"]:
+            assert LEDGER_AUDIT[ledger_entry["kind"]] in actions
+        assert {
+            "PAYMENT_FUNDS_HELD",
+            "PAYMENT_SENT_TO_BILLER",
+            "PAYMENT_COMPLETED",
+        } <= actions
+        assert {"REFUND_REQUESTED", "REFUND_APPROVED"} <= actions
+        assert all(
+            entry["actor_role"] in {"agent", "support", "system"} for entry in support["audit"]
+        )
+
+        audit_path = f"/api/support/payments/{reference}/audit"
+        assert (await client.get(audit_path, headers=auth("customer"))).status_code == 403
+        assert (await client.get(audit_path, headers=auth("support"))).json() == support["audit"]
+        assert (
+            await client.get(f"/api/support/payments/{uuid4()}/audit", headers=auth("support"))
+        ).status_code == 404
+    assert balance(env, AGENT) == (Decimal("400.00"), Decimal("0.00"))
 
 
 @pytest.mark.asyncio
