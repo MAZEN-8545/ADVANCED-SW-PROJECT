@@ -81,6 +81,7 @@ class InputFieldView:
     label: str
     display_order: int
     is_required: bool
+    validation_pattern: str | None
 
 
 @dataclass(frozen=True)
@@ -455,6 +456,7 @@ class CatalogService:
                         label=field.label,
                         display_order=field.display_order,
                         is_required=field.is_required,
+                        validation_pattern=field.validation_pattern,
                     )
                 )
 
