@@ -367,6 +367,18 @@ class CatalogService:
 
         return field
 
+    def remove_input_field(self, field_id: UUID) -> ServiceInputField:
+        """Permanently remove an input field from its service.
+
+        The caller owns the transaction: a later rollback restores the row. Nothing
+        references service input fields, so no dependent rows are affected.
+        """
+        field = self._require_input_field(field_id)
+
+        self._session.delete(field)
+        self._session.flush()
+        return field
+
     def _require_biller(self, biller_id: UUID) -> Biller:
         biller = self._session.get(Biller, biller_id)
         if biller is None:
