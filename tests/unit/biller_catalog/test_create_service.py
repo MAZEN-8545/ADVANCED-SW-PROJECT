@@ -1,6 +1,6 @@
 """Service tests for creating biller services (US-08)."""
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from uuid import uuid4
 
 import pytest
@@ -187,6 +187,25 @@ def test_two_decimal_amounts_are_accepted(db_session):
 def test_maximum_amount_exceeding_numeric_14_2_is_rejected(db_session):
     with pytest.raises(InvalidServiceAmountError):
         _create(db_session, max_amount=Decimal("1000000000000.00"))
+
+    assert _service_count(db_session) == 0
+
+
+def test_extremely_high_fractional_precision_is_rejected(db_session):
+    amount = Decimal("0." + "1" * 100)
+
+    with pytest.raises(InvalidServiceAmountError):
+        _create(db_session, min_amount=amount)
+
+    assert _service_count(db_session) == 0
+
+
+def test_quantize_failure_is_translated_to_a_catalog_error(db_session):
+    with localcontext() as context:
+        context.prec = 2
+
+        with pytest.raises(InvalidServiceAmountError):
+            _create(db_session, min_amount=Decimal("5.00"), max_amount=Decimal("10.00"))
 
     assert _service_count(db_session) == 0
 
