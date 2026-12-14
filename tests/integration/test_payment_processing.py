@@ -525,6 +525,16 @@ async def test_refusal_then_release_is_auditable_and_notifications_retry(
         await env.worker.run_once()
         support = (await client.get(path, headers=auth("support"))).json()
         assert [notice["kind"] for notice in support["notifications"]] == ["payment.failed"]
+        actions = {entry["action"] for entry in support["audit"]}
+        assert {
+            "PAYMENT_FUNDS_HELD",
+            "PAYMENT_SENT_TO_BILLER",
+            "PAYMENT_FAILED",
+            "PAYMENT_REFUNDED",
+            "NOTIFICATION_QUEUED",
+            "NOTIFICATION_HANDOFF_FAILED",
+            "NOTIFICATION_HANDED_OFF",
+        } <= actions
         assert (await events(client, reference)).json() == [
             {key: value for key, value in event.items() if key != "details"}
             for event in support["events"]
@@ -581,6 +591,8 @@ async def test_refund_approval_is_atomic_and_keeps_original_completed(payment_en
             "FEE_REVERSAL",
             "COMMISSION_REVERSAL",
         ]
+        actions = {entry["action"] for entry in support["audit"]}
+        assert {"FEE_INCOME_RECORDED", "FEE_INCOME_REVERSED"} <= actions
         assert balance(env, AGENT) == (Decimal("400.00"), Decimal("0.00"))
 
 

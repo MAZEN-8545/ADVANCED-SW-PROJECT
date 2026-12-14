@@ -139,14 +139,23 @@ class PaymentService:
         )
 
     def _notice(self, session: Session, payment: Payment, kind: str) -> None:
-        session.add(
-            NotificationOutbox(
-                id=uuid4(),
-                reference=payment.reference,
-                kind=kind,
-                reason=payment.reason,
-                due_at=self.clock(),
-            )
+        notice = NotificationOutbox(
+            id=uuid4(),
+            reference=payment.reference,
+            kind=kind,
+            reason=payment.reason,
+            due_at=self.clock(),
+        )
+        session.add(notice)
+        record_audit(
+            session,
+            actor_id=None,
+            actor_role="system",
+            action="NOTIFICATION_QUEUED",
+            object_type="payment",
+            object_id=payment.reference,
+            details={"notification_id": str(notice.id), "kind": kind},
+            occurred_at=notice.due_at,
         )
 
     def get_payment(self, session: Session, reference: UUID, *, lock=False) -> Payment:
@@ -501,6 +510,19 @@ class PaymentService:
                 PaymentFee(payment.fee, payment.commission),
             )
             self._transition(session, payment, S.COMPLETED, source, "biller confirmed", actor=actor)
+            record_audit(
+                session,
+                actor_id=None,
+                actor_role="system",
+                action="FEE_INCOME_RECORDED",
+                object_type="payment",
+                object_id=payment.reference,
+                details={
+                    "fee": str(payment.fee),
+                    "commission": str(payment.commission),
+                },
+                occurred_at=payment.updated_at,
+            )
             self._notice(session, payment, "payment.completed")
         else:
             self._transition(

@@ -176,6 +176,17 @@ def approve_refund(
         refund.approved_by = staff.account_id
         refund.approved_at = service.clock()
         refund.refunded_amount = payment.total
+        record_audit(
+            session,
+            actor_id=staff.account_id,
+            actor_role=staff.role,
+            action="FEE_INCOME_REVERSED",
+            reason=refund.reason,
+            object_type="payment",
+            object_id=reference,
+            details={"fee": str(payment.fee), "commission": str(payment.commission)},
+            occurred_at=refund.approved_at,
+        )
         service.add_event(
             session,
             payment,

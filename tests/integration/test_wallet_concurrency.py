@@ -23,6 +23,7 @@ from app.accounts_wallet.service import (
     register_agent,
     register_customer,
 )
+from app.shared.audit import AuditEntry
 from app.shared.db import Base
 
 
@@ -51,6 +52,7 @@ def wallet_postgres_env():
         LedgerEntry.__table__,
         FundsHold.__table__,
         WalletTopUp.__table__,
+        AuditEntry.__table__,
     ]
 
     sessions = sessionmaker(
