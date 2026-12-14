@@ -48,6 +48,7 @@ from app.biller_catalog.models import (
     IntegrationStyle,
     ServiceInputField,
 )
+from app.payment_processing import PayableService, PaymentError
 
 _CODE_MAX_LENGTH = 32
 _NAME_MAX_LENGTH = 120
@@ -537,6 +538,24 @@ class CatalogService:
             min_amount=service.min_amount,
             max_amount=service.max_amount,
             fields=validated,
+        )
+
+    def resolve_payable(self, service_id: str, fields: Mapping[str, str]) -> PayableService:
+        """Adapt a resolved service to the Payment Processing contract."""
+        try:
+            resolved = self.resolve_service(service_id, fields)
+        except (BillerInactiveError, ServiceInactiveError) as error:
+            raise PaymentError(409, "biller unavailable") from error
+        except ServiceNotFoundError as error:
+            raise PaymentError(404, "service not found") from error
+        except (MissingInputFieldError, UnknownInputFieldError) as error:
+            raise PaymentError(422, str(error)) from error
+
+        return PayableService(
+            service_id=resolved.public_id,
+            biller_code=resolved.biller_code,
+            customer_identifier=resolved.customer_identifier,
+            customer_sets_amount=resolved.customer_sets_amount,
         )
 
     def _require_biller(self, biller_id: UUID) -> Biller:
