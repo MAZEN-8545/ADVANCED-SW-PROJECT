@@ -6,3 +6,4 @@ psycopg[binary]==3.2.3
 pydantic-settings==2.7.0
 PyYAML==6.0.2
 httpx==0.28.1
+tzdata==2026.6
