@@ -61,16 +61,17 @@ def _upgrade_calls(path: Path) -> list[tuple[str, str | None, str | None]]:
     return calls
 
 
-def test_migration_chain_is_linear_with_0006_as_the_only_head():
+def test_migration_chain_is_linear_with_0007_as_the_only_head():
     revisions = _revisions()
 
-    assert set(revisions) == {"0001", "0002", "0003", "0004", "0005", "0006"}
+    assert set(revisions) == {"0001", "0002", "0003", "0004", "0005", "0006", "0007"}
     assert revisions["0005"]["down_revision"] == "0004"
     assert revisions["0006"]["down_revision"] == "0005"
+    assert revisions["0007"]["down_revision"] == "0006"
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0006"}
+    assert heads == {"0007"}
 
 
 def test_migration_0005_upgrade_is_additive_only():
