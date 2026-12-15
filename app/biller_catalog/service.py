@@ -31,6 +31,7 @@ from app.biller_catalog.errors import (
     InvalidInputFieldLabelError,
     InvalidInputFieldNameError,
     InvalidInputFieldRequiredError,
+    InvalidInputFieldValidationPatternError,
     InvalidIntegrationStyleError,
     InvalidServiceAmountError,
     InvalidServiceIdentifierFieldError,
@@ -50,6 +51,7 @@ from app.biller_catalog.models import (
     ServiceInputField,
 )
 from app.payment_processing import PayableService, PaymentError
+from app.shared.audit import record_audit
 
 _CODE_MAX_LENGTH = 32
 _NAME_MAX_LENGTH = 120
@@ -57,6 +59,7 @@ _PUBLIC_ID_MAX_LENGTH = 64
 _IDENTIFIER_FIELD_MAX_LENGTH = 64
 _INPUT_FIELD_NAME_MAX_LENGTH = 64
 _INPUT_FIELD_LABEL_MAX_LENGTH = 120
+_VALIDATION_PATTERN_MAX_LENGTH = 255
 
 _AMOUNT_QUANTUM = Decimal("0.01")
 _AMOUNT_MAX = Decimal("999999999999.99")
@@ -117,6 +120,14 @@ class ResolvedService:
     fields: Mapping[str, str]
 
 
+@dataclass(frozen=True)
+class CatalogAudit:
+    """The authenticated actor attached to an administrative Catalog write."""
+
+    actor_id: UUID
+    actor_role: str
+
+
 class CatalogService:
     """Catalog operations for one caller-owned session."""
 
@@ -130,6 +141,7 @@ class CatalogService:
         name: str,
         category: BillerCategory,
         integration_style: IntegrationStyle | None = None,
+        audit: CatalogAudit | None = None,
     ) -> Biller:
         """Create an active biller or raise a Catalog domain error.
 
@@ -160,6 +172,14 @@ class CatalogService:
                 raise BillerCodeAlreadyExistsError("biller code already registered") from error
             raise
 
+        _record_audit(
+            self._session,
+            audit,
+            action="BILLER_CREATED",
+            object_type="biller",
+            object_id=biller.id,
+            details=_biller_audit_details(biller),
+        )
         return biller
 
     def update_biller(
@@ -169,6 +189,7 @@ class CatalogService:
         name: str | None = None,
         category: BillerCategory | None = None,
         integration_style: IntegrationStyle | None | _UnsetType = _UNSET,
+        audit: CatalogAudit | None = None,
     ) -> Biller:
         """Update editable biller fields; the code never changes.
 
@@ -191,9 +212,23 @@ class CatalogService:
 
         biller.updated_at = datetime.now(UTC)
         self._session.flush()
+        _record_audit(
+            self._session,
+            audit,
+            action="BILLER_UPDATED",
+            object_type="biller",
+            object_id=biller.id,
+            details=_biller_audit_details(biller),
+        )
         return biller
 
-    def set_biller_active(self, biller_id: UUID, is_active: bool) -> Biller:
+    def set_biller_active(
+        self,
+        biller_id: UUID,
+        is_active: bool,
+        *,
+        audit: CatalogAudit | None = None,
+    ) -> Biller:
         """Enable or disable a biller without changing its services."""
         biller = self._require_biller(biller_id)
 
@@ -201,6 +236,14 @@ class CatalogService:
             biller.active = is_active
             biller.updated_at = datetime.now(UTC)
             self._session.flush()
+            _record_audit(
+                self._session,
+                audit,
+                action="BILLER_ACTIVATED" if is_active else "BILLER_DEACTIVATED",
+                object_type="biller",
+                object_id=biller.id,
+                details={"code": biller.code, "active": is_active},
+            )
 
         return biller
 
@@ -214,6 +257,7 @@ class CatalogService:
         min_amount: Decimal,
         max_amount: Decimal,
         customer_sets_amount: bool = False,
+        audit: CatalogAudit | None = None,
     ) -> BillerService:
         """Create an active service under an existing biller.
 
@@ -252,6 +296,14 @@ class CatalogService:
                 ) from error
             raise
 
+        _record_audit(
+            self._session,
+            audit,
+            action="SERVICE_CREATED",
+            object_type="biller_service",
+            object_id=service.id,
+            details=_service_audit_details(service),
+        )
         return service
 
     def update_service(
@@ -263,6 +315,7 @@ class CatalogService:
         min_amount: Decimal | None = None,
         max_amount: Decimal | None = None,
         customer_sets_amount: bool | _UnsetType = _UNSET,
+        audit: CatalogAudit | None = None,
     ) -> BillerService:
         """Update editable service fields; public id and biller never change.
 
@@ -300,9 +353,23 @@ class CatalogService:
 
         service.updated_at = datetime.now(UTC)
         self._session.flush()
+        _record_audit(
+            self._session,
+            audit,
+            action="SERVICE_UPDATED",
+            object_type="biller_service",
+            object_id=service.id,
+            details=_service_audit_details(service),
+        )
         return service
 
-    def set_service_active(self, service_id: UUID, is_active: bool) -> BillerService:
+    def set_service_active(
+        self,
+        service_id: UUID,
+        is_active: bool,
+        *,
+        audit: CatalogAudit | None = None,
+    ) -> BillerService:
         """Enable or disable a service without touching its biller or siblings."""
         service = self._require_service(service_id)
 
@@ -310,6 +377,14 @@ class CatalogService:
             service.active = is_active
             service.updated_at = datetime.now(UTC)
             self._session.flush()
+            _record_audit(
+                self._session,
+                audit,
+                action="SERVICE_ACTIVATED" if is_active else "SERVICE_DEACTIVATED",
+                object_type="biller_service",
+                object_id=service.id,
+                details={"public_id": service.public_id, "active": is_active},
+            )
 
         return service
 
@@ -321,6 +396,8 @@ class CatalogService:
         label: str,
         display_order: int = 0,
         is_required: bool = True,
+        validation_pattern: str | None = None,
+        audit: CatalogAudit | None = None,
     ) -> ServiceInputField:
         """Add an input field to an existing service.
 
@@ -333,6 +410,7 @@ class CatalogService:
         label = _input_field_label(label)
         display_order = _display_order(display_order)
         is_required = _input_field_required(is_required)
+        validation_pattern = _validation_pattern(validation_pattern)
 
         duplicate_error = "input field name already registered"
         if self._input_field_id_for_name(service_id, name) is not None:
@@ -344,6 +422,7 @@ class CatalogService:
             label=label,
             display_order=display_order,
             is_required=is_required,
+            validation_pattern=validation_pattern,
         )
         try:
             with self._session.begin_nested():
@@ -354,6 +433,14 @@ class CatalogService:
                 raise InputFieldNameAlreadyExistsError(duplicate_error) from error
             raise
 
+        _record_audit(
+            self._session,
+            audit,
+            action="INPUT_FIELD_ADDED",
+            object_type="service_input_field",
+            object_id=field.id,
+            details=_input_field_audit_details(field),
+        )
         return field
 
     def update_input_field(
@@ -364,6 +451,8 @@ class CatalogService:
         label: str | _UnsetType = _UNSET,
         display_order: int | _UnsetType = _UNSET,
         is_required: bool | _UnsetType = _UNSET,
+        validation_pattern: str | None | _UnsetType = _UNSET,
+        audit: CatalogAudit | None = None,
     ) -> ServiceInputField:
         """Update editable input field values, preserving omitted ones.
 
@@ -377,6 +466,9 @@ class CatalogService:
         new_label = _input_field_label(label) if label is not _UNSET else None
         new_display_order = _display_order(display_order) if display_order is not _UNSET else None
         new_is_required = _input_field_required(is_required) if is_required is not _UNSET else None
+        new_validation_pattern = (
+            _validation_pattern(validation_pattern) if validation_pattern is not _UNSET else None
+        )
 
         effective_name = new_name if new_name is not None else field.name
         effective_label = new_label if new_label is not None else field.label
@@ -386,6 +478,9 @@ class CatalogService:
         effective_is_required = (
             new_is_required if new_is_required is not None else field.is_required
         )
+        effective_validation_pattern = (
+            new_validation_pattern if validation_pattern is not _UNSET else field.validation_pattern
+        )
 
         duplicate_error = "input field name already registered"
 
@@ -394,6 +489,7 @@ class CatalogService:
             and effective_label == field.label
             and effective_display_order == field.display_order
             and effective_is_required == field.is_required
+            and effective_validation_pattern == field.validation_pattern
         ):
             return field
 
@@ -407,6 +503,7 @@ class CatalogService:
                 field.label = effective_label
                 field.display_order = effective_display_order
                 field.is_required = effective_is_required
+                field.validation_pattern = effective_validation_pattern
                 self._session.flush()
         except IntegrityError as error:
             duplicate_id = self._input_field_id_for_name(field.service_id, effective_name)
@@ -414,9 +511,22 @@ class CatalogService:
                 raise InputFieldNameAlreadyExistsError(duplicate_error) from error
             raise
 
+        _record_audit(
+            self._session,
+            audit,
+            action="INPUT_FIELD_UPDATED",
+            object_type="service_input_field",
+            object_id=field.id,
+            details=_input_field_audit_details(field),
+        )
         return field
 
-    def remove_input_field(self, field_id: UUID) -> ServiceInputField:
+    def remove_input_field(
+        self,
+        field_id: UUID,
+        *,
+        audit: CatalogAudit | None = None,
+    ) -> ServiceInputField:
         """Permanently remove an input field from its service.
 
         The caller owns the transaction: a later rollback restores the row. Nothing
@@ -424,8 +534,17 @@ class CatalogService:
         """
         field = self._require_input_field(field_id)
 
+        details = _input_field_audit_details(field)
         self._session.delete(field)
         self._session.flush()
+        _record_audit(
+            self._session,
+            audit,
+            action="INPUT_FIELD_REMOVED",
+            object_type="service_input_field",
+            object_id=field_id,
+            details=details,
+        )
         return field
 
     def list_active_billers(self) -> tuple[BillerView, ...]:
@@ -587,6 +706,20 @@ class CatalogService:
             select(BillerService.id).where(BillerService.public_id == public_id)
         )
 
+    def biller_id_by_code(self, code: str) -> UUID:
+        """Resolve a biller code to its id for HTTP path parameters."""
+        biller_id = self._biller_id_for_code(code)
+        if biller_id is None:
+            raise BillerNotFoundError("biller not found")
+        return biller_id
+
+    def service_id_by_public_id(self, public_id: str) -> UUID:
+        """Resolve a public service id to its internal id for HTTP path parameters."""
+        service_id = self._service_id_for_public_id(public_id)
+        if service_id is None:
+            raise ServiceNotFoundError("service not found")
+        return service_id
+
     def _input_field_id_for_name(self, service_id: UUID, name: str) -> UUID | None:
         return self._session.scalar(
             select(ServiceInputField.id).where(
@@ -703,6 +836,74 @@ def _input_field_required(value: bool) -> bool:
     if not isinstance(value, bool):
         raise InvalidInputFieldRequiredError("is_required must be a boolean")
     return value
+
+
+def _validation_pattern(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = value.strip() if isinstance(value, str) else ""
+    if not 1 <= len(text) <= _VALIDATION_PATTERN_MAX_LENGTH:
+        raise InvalidInputFieldValidationPatternError(
+            f"validation pattern must be 1-{_VALIDATION_PATTERN_MAX_LENGTH} characters"
+        )
+    return text
+
+
+def _record_audit(
+    session: Session,
+    audit: CatalogAudit | None,
+    *,
+    action: str,
+    object_type: str,
+    object_id: UUID,
+    details: dict[str, object],
+) -> None:
+    """Append the administrative audit row inside the caller-owned transaction."""
+    if audit is None:
+        return
+    record_audit(
+        session,
+        actor_id=audit.actor_id,
+        actor_role=audit.actor_role,
+        action=action,
+        object_type=object_type,
+        object_id=object_id,
+        details=details,
+    )
+
+
+def _biller_audit_details(biller: Biller) -> dict[str, object]:
+    return {
+        "code": biller.code,
+        "name": biller.name,
+        "category": biller.category.value,
+        "integration_style": (
+            biller.integration_style.value if biller.integration_style is not None else None
+        ),
+        "active": biller.active,
+    }
+
+
+def _service_audit_details(service: BillerService) -> dict[str, object]:
+    return {
+        "public_id": service.public_id,
+        "name": service.name,
+        "identifier_field": service.identifier_field,
+        "min_amount": str(service.min_amount),
+        "max_amount": str(service.max_amount),
+        "customer_sets_amount": service.customer_sets_amount,
+        "active": service.active,
+    }
+
+
+def _input_field_audit_details(field: ServiceInputField) -> dict[str, object]:
+    return {
+        "name": field.name,
+        "label": field.label,
+        "display_order": field.display_order,
+        "is_required": field.is_required,
+        "validation_pattern": field.validation_pattern,
+    }
 
 
 def _service_amount(value: Decimal, label: str) -> Decimal:

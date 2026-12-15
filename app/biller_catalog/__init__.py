@@ -18,6 +18,7 @@ from app.biller_catalog.errors import (
     InvalidInputFieldLabelError,
     InvalidInputFieldNameError,
     InvalidInputFieldRequiredError,
+    InvalidInputFieldValidationPatternError,
     InvalidIntegrationStyleError,
     InvalidServiceAmountError,
     InvalidServiceIdentifierFieldError,
@@ -31,6 +32,7 @@ from app.biller_catalog.errors import (
 )
 from app.biller_catalog.service import (
     BillerView,
+    CatalogAudit,
     CatalogService,
     InputFieldView,
     ResolvedService,
@@ -42,6 +44,7 @@ __all__ = [
     "BillerInactiveError",
     "BillerNotFoundError",
     "BillerView",
+    "CatalogAudit",
     "CatalogError",
     "CatalogService",
     "InputFieldNameAlreadyExistsError",
@@ -54,6 +57,7 @@ __all__ = [
     "InvalidInputFieldLabelError",
     "InvalidInputFieldNameError",
     "InvalidInputFieldRequiredError",
+    "InvalidInputFieldValidationPatternError",
     "InvalidIntegrationStyleError",
     "InvalidServiceAmountError",
     "InvalidServiceIdentifierFieldError",

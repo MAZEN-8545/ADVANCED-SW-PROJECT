@@ -28,6 +28,18 @@ def api_env():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    # Same SQLite recipe as db_session: pysqlite does not begin a transaction
+    # before a SAVEPOINT, so RELEASE alone would commit and a failed request
+    # could not be rolled back by the caller-owned transaction.
+    @event.listens_for(engine, "connect")
+    def _disable_pysqlite_implicit_transactions(dbapi_connection, _record):
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin_explicitly(connection):
+        connection.exec_driver_sql("BEGIN")
+
     testing_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(engine)
 

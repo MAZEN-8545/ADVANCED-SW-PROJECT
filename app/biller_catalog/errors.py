@@ -89,5 +89,9 @@ class InvalidInputFieldRequiredError(CatalogError):
     """The required flag is not a boolean."""
 
 
+class InvalidInputFieldValidationPatternError(CatalogError):
+    """The validation pattern is not text or exceeds the stored length."""
+
+
 class InputFieldNameAlreadyExistsError(CatalogError):
     """The input field name already belongs to another field of the service."""
