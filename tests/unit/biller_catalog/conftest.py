@@ -1,7 +1,51 @@
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
+
+
+class FakeAuth:
+    """Injected authentication seam; mirrors the Accounts & Wallet test pattern."""
+
+    def __init__(self) -> None:
+        self.principals: dict[str, object] = {}
+
+    def authenticate(self, token: str):
+        return self.principals.get(token)
+
+
+@pytest.fixture()
+def api_env():
+    """Catalog API app backed by one isolated SQLite database and a fake auth port."""
+    from app.biller_catalog import models as catalog_models  # noqa: F401
+    from app.main import create_app
+    from app.shared import audit as audit_models  # noqa: F401
+    from app.shared.db import Base, get_session
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    testing_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    Base.metadata.create_all(engine)
+
+    auth = FakeAuth()
+
+    def override():
+        with testing_session() as session:
+            yield session
+
+    application = create_app(auth=auth)
+    application.dependency_overrides[get_session] = override
+
+    with TestClient(application, raise_server_exceptions=False) as client:
+        yield client, testing_session, auth
+
+    application.dependency_overrides.clear()
+    Base.metadata.drop_all(engine)
+    engine.dispose()
 
 
 @pytest.fixture()
