@@ -198,17 +198,23 @@ class CatalogService:
         """
         biller = self._require_biller(biller_id)
 
-        new_name = _biller_name(name) if name is not None else None
-        new_category = _biller_category(category) if category is not None else None
+        new_name = _biller_name(name) if name is not None else biller.name
+        new_category = _biller_category(category) if category is not None else biller.category
         style_supplied = integration_style is not _UNSET
-        new_style = _integration_style(integration_style) if style_supplied else None
+        new_style = (
+            _integration_style(integration_style) if style_supplied else biller.integration_style
+        )
 
-        if new_name is not None:
-            biller.name = new_name
-        if new_category is not None:
-            biller.category = new_category
-        if style_supplied:
-            biller.integration_style = new_style
+        if (
+            new_name == biller.name
+            and new_category == biller.category
+            and new_style == biller.integration_style
+        ):
+            return biller
+
+        biller.name = new_name
+        biller.category = new_category
+        biller.integration_style = new_style
 
         biller.updated_at = datetime.now(UTC)
         self._session.flush()
@@ -324,32 +330,43 @@ class CatalogService:
         """
         service = self._require_service(service_id)
 
-        new_name = _service_name(name) if name is not None else None
+        new_name = _service_name(name) if name is not None else service.name
         new_identifier_field = (
-            _identifier_field(identifier_field) if identifier_field is not None else None
+            _identifier_field(identifier_field)
+            if identifier_field is not None
+            else service.identifier_field
         )
         new_min_amount = (
-            _service_amount(min_amount, "minimum amount") if min_amount is not None else None
+            _service_amount(min_amount, "minimum amount")
+            if min_amount is not None
+            else service.min_amount
         )
         new_max_amount = (
-            _service_amount(max_amount, "maximum amount") if max_amount is not None else None
+            _service_amount(max_amount, "maximum amount")
+            if max_amount is not None
+            else service.max_amount
         )
         customer_sets_supplied = customer_sets_amount is not _UNSET
+        new_customer_sets_amount = (
+            customer_sets_amount if customer_sets_supplied else service.customer_sets_amount
+        )
 
-        effective_min = new_min_amount if new_min_amount is not None else service.min_amount
-        effective_max = new_max_amount if new_max_amount is not None else service.max_amount
-        _validate_amount_range(effective_min, effective_max)
+        _validate_amount_range(new_min_amount, new_max_amount)
 
-        if new_name is not None:
-            service.name = new_name
-        if new_identifier_field is not None:
-            service.identifier_field = new_identifier_field
-        if new_min_amount is not None:
-            service.min_amount = new_min_amount
-        if new_max_amount is not None:
-            service.max_amount = new_max_amount
-        if customer_sets_supplied:
-            service.customer_sets_amount = customer_sets_amount
+        if (
+            new_name == service.name
+            and new_identifier_field == service.identifier_field
+            and new_min_amount == service.min_amount
+            and new_max_amount == service.max_amount
+            and new_customer_sets_amount == service.customer_sets_amount
+        ):
+            return service
+
+        service.name = new_name
+        service.identifier_field = new_identifier_field
+        service.min_amount = new_min_amount
+        service.max_amount = new_max_amount
+        service.customer_sets_amount = new_customer_sets_amount
 
         service.updated_at = datetime.now(UTC)
         self._session.flush()

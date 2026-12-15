@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.biller_catalog.models import BillerCategory, IntegrationStyle
 
@@ -47,6 +47,13 @@ class BillerUpdate(_Request):
     category: BillerCategory | None = None
     integration_style: IntegrationStyle | None = None
 
+    @field_validator("name", "category")
+    @classmethod
+    def _reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("field may not be null")
+        return value
+
 
 class ServiceCreate(_Request):
     public_id: ServicePublicId
@@ -63,6 +70,19 @@ class ServiceUpdate(_Request):
     min_amount: Decimal | None = None
     max_amount: Decimal | None = None
     customer_sets_amount: bool | None = None
+
+    @field_validator(
+        "name",
+        "identifier_field",
+        "min_amount",
+        "max_amount",
+        "customer_sets_amount",
+    )
+    @classmethod
+    def _reject_explicit_null(cls, value):
+        if value is None:
+            raise ValueError("field may not be null")
+        return value
 
 
 class InputFieldCreate(_Request):
