@@ -83,6 +83,11 @@ def _enum(enum_class: type[StrEnum], length: int) -> Enum:
 
 MONEY = Numeric(14, 2)
 
+# Seeded by migration 0009. Fixed ids make the platform wallet resolvable without a
+# lookup table and keep settlement deterministic across environments.
+PLATFORM_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+PLATFORM_WALLET_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+
 
 class Account(Base):
     """Customer, agent or platform account stored in one table."""
@@ -146,6 +151,12 @@ class Agent(Account):
     """A shop terminal account. Agents use the verified payment limits (A13)."""
 
     __mapper_args__ = {"polymorphic_identity": AccountKind.AGENT}
+
+
+class Platform(Account):
+    """The PayLink-owned account that receives fee income (seeded by migration 0009)."""
+
+    __mapper_args__ = {"polymorphic_identity": AccountKind.PLATFORM}
 
 
 class Wallet(Base):

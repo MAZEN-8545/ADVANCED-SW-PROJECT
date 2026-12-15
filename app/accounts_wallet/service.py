@@ -33,6 +33,7 @@ from app.accounts_wallet.errors import (
     WalletNotFoundError,
 )
 from app.accounts_wallet.models import (
+    PLATFORM_ACCOUNT_ID,
     Account,
     AccountKind,
     AccountStatus,
@@ -263,6 +264,131 @@ class WalletService:
             select(func.sum(LedgerEntry.held_delta)).where(LedgerEntry.wallet_id == wallet_id)
         )
         return WalletBalances(available=_as_money(available), held=_as_money(held))
+
+    def post_fee_income(self, reference: str, amount: Decimal) -> None:
+        """Credit the platform wallet with the fee charged for one payment.
+
+        Idempotent per payment reference: repeating the posting returns without adding a
+        second entry. The platform row is locked so concurrent settlements serialize.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        wallet = self._lock_platform_wallet()
+        if self._has_entry(wallet.id, reference, LedgerEntryType.FEE_INCOME, sign=1):
+            return
+
+        self._session.add(
+            LedgerEntry(
+                wallet_id=wallet.id,
+                type=LedgerEntryType.FEE_INCOME,
+                available_delta=amount,
+                held_delta=Decimal("0.00"),
+                reference=reference,
+                description="Fee income",
+            )
+        )
+        self._session.flush()
+
+    def pay_commission(self, agent_account_id: uuid.UUID, reference: str, amount: Decimal) -> None:
+        """Move the agent's commission from the platform wallet to the agent wallet.
+
+        Both wallet rows are locked in UUID order, matching the top-up path, so concurrent
+        settlements cannot deadlock or double-pay. Repeating the same payment is a no-op.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        platform_wallet = self._platform_wallet()
+        agent_wallet = self.wallet_for_account(agent_account_id)
+        for wallet_id in sorted({platform_wallet.id, agent_wallet.id}, key=str):
+            self._lock_wallet(wallet_id)
+
+        if self._has_entry(agent_wallet.id, reference, LedgerEntryType.COMMISSION_CREDIT, sign=1):
+            return
+
+        self._session.add_all(
+            [
+                LedgerEntry(
+                    wallet_id=platform_wallet.id,
+                    type=LedgerEntryType.COMMISSION_DEBIT,
+                    available_delta=-amount,
+                    held_delta=Decimal("0.00"),
+                    reference=reference,
+                    description="Agent commission",
+                ),
+                LedgerEntry(
+                    wallet_id=agent_wallet.id,
+                    type=LedgerEntryType.COMMISSION_CREDIT,
+                    available_delta=amount,
+                    held_delta=Decimal("0.00"),
+                    reference=reference,
+                    description="Agent commission",
+                ),
+            ]
+        )
+        self._session.flush()
+
+    def reverse_fee_income(self, reference: str, amount: Decimal) -> None:
+        """Remove previously recognised fee income from the platform wallet.
+
+        A reversal is the mirror of ``post_fee_income`` and is idempotent per reference.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        wallet = self._lock_platform_wallet()
+        if self._has_entry(wallet.id, reference, LedgerEntryType.FEE_INCOME, sign=-1):
+            return
+
+        self._session.add(
+            LedgerEntry(
+                wallet_id=wallet.id,
+                type=LedgerEntryType.FEE_INCOME,
+                available_delta=-amount,
+                held_delta=Decimal("0.00"),
+                reference=reference,
+                description="Fee income reversal",
+            )
+        )
+        self._session.flush()
+
+    def reverse_commission(
+        self, agent_account_id: uuid.UUID, reference: str, amount: Decimal
+    ) -> None:
+        """Take a previously paid commission back from the agent on refund (A22).
+
+        The agent balance may become negative: the refund must still conserve money, so the
+        agent effectively owes PayLink until later earnings cover the shortfall.
+        """
+        amount = _positive_amount(amount)
+        reference = _payment_reference(reference)
+        platform_wallet = self._platform_wallet()
+        agent_wallet = self.wallet_for_account(agent_account_id)
+        for wallet_id in sorted({platform_wallet.id, agent_wallet.id}, key=str):
+            self._lock_wallet(wallet_id)
+
+        if self._has_entry(agent_wallet.id, reference, LedgerEntryType.COMMISSION_CREDIT, sign=-1):
+            return
+
+        self._session.add_all(
+            [
+                LedgerEntry(
+                    wallet_id=agent_wallet.id,
+                    type=LedgerEntryType.COMMISSION_CREDIT,
+                    available_delta=-amount,
+                    held_delta=Decimal("0.00"),
+                    reference=reference,
+                    description="Agent commission reversal",
+                ),
+                LedgerEntry(
+                    wallet_id=platform_wallet.id,
+                    type=LedgerEntryType.COMMISSION_DEBIT,
+                    available_delta=amount,
+                    held_delta=Decimal("0.00"),
+                    reference=reference,
+                    description="Agent commission reversal",
+                ),
+            ]
+        )
+        self._session.flush()
 
     def hold(self, wallet_id: uuid.UUID, amount: Decimal, reference: str) -> FundsHold:
         """Reserve money for a payment and record the matching ledger entry."""
@@ -667,6 +793,42 @@ class WalletService:
             occurred_at=top_up.resolved_at,
         )
         return top_up
+
+    def _platform_wallet(self, *, lock: bool = False) -> Wallet:
+        statement = select(Wallet).where(Wallet.account_id == PLATFORM_ACCOUNT_ID)
+        if lock:
+            statement = statement.with_for_update()
+        wallet = self._session.scalar(statement)
+        if wallet is None:
+            raise WalletNotFoundError("platform wallet is not provisioned; apply migration 0009")
+        return wallet
+
+    def _lock_platform_wallet(self) -> Wallet:
+        return self._platform_wallet(lock=True)
+
+    def _has_entry(
+        self,
+        wallet_id: uuid.UUID,
+        reference: str,
+        entry_type: LedgerEntryType,
+        *,
+        sign: int,
+    ) -> bool:
+        if sign > 0:
+            direction = LedgerEntry.available_delta > 0
+        else:
+            direction = LedgerEntry.available_delta < 0
+        return (
+            self._session.scalar(
+                select(LedgerEntry.id).where(
+                    LedgerEntry.wallet_id == wallet_id,
+                    LedgerEntry.reference == reference,
+                    LedgerEntry.type == entry_type,
+                    direction,
+                )
+            )
+            is not None
+        )
 
     def _lock_wallet(self, wallet_id: uuid.UUID) -> Wallet:
         wallet = self._session.scalar(

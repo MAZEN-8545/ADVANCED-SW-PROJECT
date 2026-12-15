@@ -1,4 +1,4 @@
-"""Static checks for the additive wallet migration 0005 (no database is touched)."""
+"""Static checks for the additive migration chain (no database is touched)."""
 
 import ast
 from pathlib import Path
@@ -61,17 +61,38 @@ def _upgrade_calls(path: Path) -> list[tuple[str, str | None, str | None]]:
     return calls
 
 
-def test_migration_chain_is_linear_with_0007_as_the_only_head():
+def test_migration_chain_is_linear_with_0009_as_the_only_head():
     revisions = _revisions()
 
-    assert set(revisions) == {"0001", "0002", "0003", "0004", "0005", "0006", "0007"}
+    assert set(revisions) == {
+        "0001",
+        "0002",
+        "0003",
+        "0004",
+        "0005",
+        "0006",
+        "0007",
+        "0008",
+        "0009",
+    }
     assert revisions["0005"]["down_revision"] == "0004"
     assert revisions["0006"]["down_revision"] == "0005"
     assert revisions["0007"]["down_revision"] == "0006"
+    assert revisions["0008"]["down_revision"] == "0007"
+    assert revisions["0009"]["down_revision"] == "0008"
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0007"}
+    assert heads == {"0009"}
+
+
+def test_migration_0009_seeds_the_fixed_platform_account_and_wallet():
+    text = (VERSIONS / "0009_platform_account.py").read_text(encoding="utf-8")
+
+    assert "00000000-0000-0000-0000-000000000001" in text
+    assert "00000000-0000-0000-0000-000000000002" in text
+    assert "PLATFORM" in text
+    assert "ON CONFLICT" in text
 
 
 def test_migration_0005_upgrade_is_additive_only():
