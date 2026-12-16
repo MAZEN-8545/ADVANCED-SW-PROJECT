@@ -3,6 +3,8 @@ billers:
   ELECTROCO:
     base_url: "http://localhost:9001"
     timeout_s: 10.0
+    api_version: "v2"
+    signature: "FAKE_SIGNATURE_FOR_TESTS"
 
   AQUACO:
     base_url: "http://localhost:9002"
