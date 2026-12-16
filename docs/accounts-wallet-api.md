@@ -60,3 +60,71 @@ for Fraud Checks to read on the next payment, where the `verified` limit
 (`30000.00` EGP, compared with `5000.00` EGP for `basic` in `config/business_rules.yaml`)
 applies. Fraud Checks is still a package stub on this branch, so that reading and
 enforcement remains an integration gap owned by Fraud Checks.
+
+## Account blocking (US-26 / FR-21)
+
+`POST /accounts/{account_id}/block` and `POST /accounts/{account_id}/unblock` let an
+authenticated support employee or administrator stop and restore an account. Both roles
+are accepted through the existing `STAFF_ROLES` convention (`support`, `admin`).
+
+| Method and path | Caller | Contract |
+| --- | --- | --- |
+| `POST /accounts/{account_id}/block` | Support or admin | Body: `{"reason":"suspected fraud"}` for a permanent block, or add `"blocked_until":"<ISO-8601 timestamp with timezone>"` for a temporary block. Returns `200` with `id`, `status`, `block_reason` and `blocked_until`. |
+| `POST /accounts/{account_id}/unblock` | Support or admin | No request body. Returns `200` with the same fields; `status` is `ACTIVE` and `block_reason`/`blocked_until` are `null`. |
+
+- The acting account and role come only from the authenticated `Principal`; the route
+  passes `staff.account_id` and `staff.role` to the service and audit seam. Block request
+  bodies are strict (`extra="forbid"`), so forged `account_id`, `actor_id`, `actor_role`,
+  `status` or unknown fields return `422`.
+- `reason` is required, trimmed, non-empty and at most 200 characters (the database column
+  limit).
+- Absent `blocked_until` creates a permanent block. A present `blocked_until` must be an
+  ISO-8601 timestamp with a timezone and in the future; it creates a temporary block.
+  `Account.is_blocked_at()` treats a temporary block as restricting operations only while
+  `blocked_until > now`, even though the stored status remains `BLOCKED`; after expiry the
+  account can top up and request verification again without a manual unblock. Permanent
+  blocks have no expiry and remain effective until unblocked.
+- A block on an account that is already effectively blocked (including a temporary block
+  whose expiry is still in the future) returns `409 {"detail":"account is already blocked"}`
+  and leaves the existing reason, expiry and audit history untouched. Once a temporary block
+  has expired, a new block may replace it.
+- Unblocking an account that is not effectively blocked (an active account or a temporary
+  block that has already expired) returns `409 {"detail":"account is not blocked"}` with no
+  audit row. Repeated blocks and unblocks therefore never create duplicate audit entries.
+- Each successful block appends one `ACCOUNT_BLOCKED` row through the shared audit seam with
+  the authenticated staff actor, object type `account`, the trimmed reason and
+  `details.blocked_until` (`null` for a permanent block). Each successful unblock appends one
+  `ACCOUNT_UNBLOCKED` row with the authenticated staff actor and
+  `details.previous_reason`. Validation failures, `401`/`403`/`404`/`409` responses and
+  repeated transitions write no audit row.
+
+### Account blocking authorization and errors
+
+| Situation | Response |
+| --- | --- |
+| No or invalid bearer token | `401` |
+| Authenticated role is not `support` or `admin` | `403 {"detail": "staff role required"}` |
+| Target account does not exist | `404 {"detail": "account not found"}` |
+| Account is already effectively blocked | `409 {"detail": "account is already blocked"}` |
+| Account is not effectively blocked on unblock | `409 {"detail": "account is not blocked"}` |
+| Invalid reason, expiry or extra request field | `422` |
+
+### Account blocking transaction boundary and integration
+
+`block_account()` and `unblock_account()` are transaction-neutral: they never commit or
+roll back. Each HTTP route commits after the service succeeds, so the account state change
+and its audit row share the caller-owned transaction and roll back together on failure.
+
+Blocked accounts can still read their balance and transaction history (A24). Top-ups and
+the US-02 verification upgrade reject them with `403 {"detail":"account blocked"}`; an
+expired temporary block no longer does so. Reaction to a blocked payment is owned by
+Payment Processing and Fraud Checks: Payment Processing delegates rejection to
+`FraudPort.rejection_reason(...)`, and `app/fraud_checks` is still a package stub on this
+branch. The US-26 payment-path acceptance criterion (a blocked account's payment is
+`Rejected` with reason `"account blocked"`, and works after unblocking) therefore remains a
+teammate-owned integration gap, not something Accounts & Wallet can enforce by itself.
+
+Temporary `blocked_until` semantics also support the 10-minute block described by US-24 /
+A11, but Fraud Checks is not implemented here: the velocity rule, attempt counting and
+automatic temporary block creation remain part of that teammate-owned module. Implementing
+temporary expiry does not claim US-24 is complete.

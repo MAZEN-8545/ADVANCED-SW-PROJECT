@@ -12,7 +12,7 @@ docker compose up --build
 
 Then open http://localhost:8000/health and http://localhost:8000/docs.
 
-For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md). For public catalog reads and admin-only catalog writes, see [Biller Catalog API](docs/catalog-api.md). For customer verification upgrades and the Accounts & Wallet boundary, see [Accounts & Wallet API](docs/accounts-wallet-api.md).
+For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md). For public catalog reads and admin-only catalog writes, see [Biller Catalog API](docs/catalog-api.md). For customer verification upgrades, support/admin account blocking and the Accounts & Wallet boundary, see [Accounts & Wallet API](docs/accounts-wallet-api.md).
 
 ## Layout
 
