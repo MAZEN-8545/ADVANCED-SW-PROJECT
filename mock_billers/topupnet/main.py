@@ -1,4 +1,4 @@
-﻿import asyncio
+import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -72,7 +72,12 @@ def create_app(
         if not isinstance(phone, str) or not re.fullmatch(r"01\d{9}", phone):
             return error(reference, 400, "INVALID_PHONE", "The supplied phone number is invalid.")
         if not isinstance(amount, str) or not re.fullmatch(r"\d+\.\d{2}", amount):
-            return error(reference, 422, "INVALID_AMOUNT", "Amount must be a positive decimal string with two places.")
+            return error(
+                reference,
+                422,
+                "INVALID_AMOUNT",
+                "Amount must be a positive decimal string with two places.",
+            )
         try:
             parsed = Decimal(amount)
         except InvalidOperation:
@@ -89,7 +94,12 @@ def create_app(
             return JSONResponse(state["recharges"][reference])
         # Refusals are not recorded as accepted recharges.
         if state["mode"] == "refuse":
-            return error(reference, 503, "SERVICE_UNAVAILABLE", "TopUpNet cannot accept the recharge right now.")
+            return error(
+                reference,
+                503,
+                "SERVICE_UNAVAILABLE",
+                "TopUpNet cannot accept the recharge right now.",
+            )
 
         biller_reference = f"TOP-{state['next_ref']}"
         state["next_ref"] += 1

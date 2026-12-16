@@ -34,7 +34,12 @@ class TopUpNetAdapter(BillerAdapter):
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Submit a recharge and translate the initial response."""
         if not request.callback_url:
-            return BillerResult(request.payment_ref, BillerStatus.FAILED, error_code="MISSING_CALLBACK_URL", reason="A callback URL is required to receive the recharge result.")
+            return BillerResult(
+                request.payment_ref,
+                BillerStatus.FAILED,
+                error_code="MISSING_CALLBACK_URL",
+                reason="A callback URL is required to receive the recharge result.",
+            )
         payload = {
             "paylink_reference": request.payment_ref,
             "phone_number": request.customer_identifier,
@@ -67,4 +72,6 @@ class TopUpNetAdapter(BillerAdapter):
     @staticmethod
     def _unknown(ref: str) -> BillerResult:
         """Build an UNKNOWN result."""
-        return BillerResult(ref, BillerStatus.UNKNOWN, reason="Unrecognized response from TopUpNet.")
+        return BillerResult(
+            ref, BillerStatus.UNKNOWN, reason="Unrecognized response from TopUpNet."
+        )

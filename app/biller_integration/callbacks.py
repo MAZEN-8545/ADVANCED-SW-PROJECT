@@ -31,9 +31,12 @@ def _record(session: Session, body: TopUpNetCallback, payload: dict) -> bool:
         "payload": payload,
         "received_at": datetime.now(UTC),
     }
-    stmt = pg_insert(BillerCallback).values(**values).on_conflict_do_nothing(
-        index_elements=[BillerCallback.biller, BillerCallback.external_ref]
-    ).returning(BillerCallback.id)
+    stmt = (
+        pg_insert(BillerCallback)
+        .values(**values)
+        .on_conflict_do_nothing(index_elements=[BillerCallback.biller, BillerCallback.external_ref])
+        .returning(BillerCallback.id)
+    )
     if session.scalar(stmt) is not None:
         return True
     session.execute(

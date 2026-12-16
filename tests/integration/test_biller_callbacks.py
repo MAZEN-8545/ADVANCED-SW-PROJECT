@@ -102,6 +102,7 @@ async def test_duplicate_is_ignored_logged_and_counted(
 ):
     engine, sessions = pg_env
     applied = []
+
     def apply(session, **_kwargs):
         applied.append(_kwargs)
         return True
@@ -125,6 +126,7 @@ async def test_duplicate_is_ignored_logged_and_counted(
 async def test_conflicting_status_is_not_applied(pg_env, callback_client, monkeypatch, caplog):
     engine, _ = pg_env
     applied = []
+
     def apply(session, **_kwargs):
         applied.append(_kwargs)
         return True
