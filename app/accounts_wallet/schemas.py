@@ -2,7 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
@@ -46,6 +46,21 @@ class AgentCreate(BaseModel):
     shop_address: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
     ]
+
+
+VerificationOutcome = Literal["approved", "rejected"]
+
+
+class VerificationRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    simulated_outcome: VerificationOutcome
+
+
+class VerificationUpgradeResponse(BaseModel):
+    outcome: VerificationOutcome
+    verification_level: VerificationLevel
+    reason: str | None
 
 
 class AccountResponse(BaseModel):

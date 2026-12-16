@@ -11,9 +11,11 @@ from sqlalchemy.orm import Session
 from app.accounts_wallet.errors import (
     AccountBlockedError,
     AccountNotFoundError,
+    CustomerOnlyError,
     IdempotencyConflictError,
     InvalidCardError,
     InvalidIdempotencyKeyError,
+    InvalidVerificationOutcomeError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
     WalletError,
@@ -28,6 +30,8 @@ from app.accounts_wallet.schemas import (
     CardTopUpRequest,
     CustomerCreate,
     TopUpResponse,
+    VerificationRequestCreate,
+    VerificationUpgradeResponse,
     WalletBalanceResponse,
     WalletTransactionsPage,
 )
@@ -36,6 +40,7 @@ from app.accounts_wallet.service import (
     find_account,
     register_agent,
     register_customer,
+    request_verification_upgrade,
 )
 from app.payment_processing.contracts import AuthPort, Principal
 from app.shared.db import get_session
@@ -54,10 +59,12 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
         (TerminalCodeAlreadyRegisteredError, 409),
         (IdempotencyConflictError, 409),
         (AccountBlockedError, 403),
+        (CustomerOnlyError, 403),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
         (InvalidCardError, 422),
         (InvalidIdempotencyKeyError, 422),
+        (InvalidVerificationOutcomeError, 422),
     ):
         if isinstance(error, error_type):
             status_code = mapped_status
@@ -100,10 +107,17 @@ def agent_only(principal: Annotated[Principal, Depends(get_principal)]) -> Princ
     return principal
 
 
+def customer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role != "customer":
+        raise HTTPException(403, "customer role required")
+    return principal
+
+
 Caller = Annotated[Principal, Depends(get_principal)]
 Payer = Annotated[Principal, Depends(payer_only)]
 Admin = Annotated[Principal, Depends(admin_only)]
 AgentPayer = Annotated[Principal, Depends(agent_only)]
+Customer = Annotated[Principal, Depends(customer_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]
@@ -141,6 +155,27 @@ def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
 @router.get("/accounts/me", response_model=AccountResponse)
 def read_my_account(caller: Caller, session: SessionDep):
     return find_account(session, caller.account_id)
+
+
+@router.post("/accounts/me/verification-requests", response_model=VerificationUpgradeResponse)
+def create_verification_request(
+    body: VerificationRequestCreate,
+    customer: Customer,
+    session: SessionDep,
+):
+    result = request_verification_upgrade(
+        session,
+        customer.account_id,
+        simulated_outcome=body.simulated_outcome,
+        actor_id=customer.account_id,
+        actor_role=customer.role,
+    )
+    session.commit()
+    return VerificationUpgradeResponse(
+        outcome=result.outcome,
+        verification_level=result.account.verification_level,
+        reason=result.reason,
+    )
 
 
 @router.get("/accounts/{account_id}", response_model=AccountResponse)

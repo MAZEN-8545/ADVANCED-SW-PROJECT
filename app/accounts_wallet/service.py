@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.accounts_wallet.errors import (
     AccountBlockedError,
     AccountNotFoundError,
+    CustomerOnlyError,
     DuplicateHoldError,
     HoldAmountMismatchError,
     HoldNotFoundError,
@@ -28,6 +29,7 @@ from app.accounts_wallet.errors import (
     InvalidCardError,
     InvalidIdempotencyKeyError,
     InvalidReferenceError,
+    InvalidVerificationOutcomeError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
     WalletNotFoundError,
@@ -56,6 +58,13 @@ from app.shared.audit import record_audit
 class WalletBalances:
     available: Decimal
     held: Decimal
+
+
+@dataclass(frozen=True)
+class VerificationUpgradeResult:
+    outcome: str
+    account: Account
+    reason: str | None = None
 
 
 def register_customer(
@@ -242,6 +251,64 @@ def ensure_account_can_top_up(account: Account, *, at: datetime | None = None) -
     """A24: blocked customers may read balances/history but not top up."""
     if account.is_blocked_at(at or datetime.now(UTC)):
         raise AccountBlockedError("account blocked")
+
+
+SIMULATED_VERIFICATION_OUTCOMES = frozenset({"approved", "rejected"})
+
+
+def request_verification_upgrade(
+    session: Session,
+    account_id: uuid.UUID,
+    *,
+    simulated_outcome: str,
+    actor_id: uuid.UUID | None = None,
+    actor_role: str = "customer",
+) -> VerificationUpgradeResult:
+    """Apply a simulated customer verification check (US-02 / FR-2 / A14).
+
+    Only customers may request the upgrade. A simulated approval moves BASIC to
+    VERIFIED and records one audit row in the caller's transaction; a rejection
+    leaves the account untouched. Already-verified customers receive an
+    idempotent approval result without another audit row. Daily-limit enforcement
+    stays in Fraud Checks and picks up the persisted level on the next payment.
+    """
+    if not isinstance(simulated_outcome, str) or simulated_outcome not in (
+        SIMULATED_VERIFICATION_OUTCOMES
+    ):
+        raise InvalidVerificationOutcomeError("invalid simulated verification outcome")
+
+    account = find_account(session, account_id)
+    if account.kind is not AccountKind.CUSTOMER:
+        raise CustomerOnlyError("only customers can request verification upgrades")
+
+    ensure_account_can_top_up(account)
+
+    if account.verification_level is VerificationLevel.VERIFIED:
+        return VerificationUpgradeResult(outcome="approved", account=account)
+
+    if simulated_outcome == "rejected":
+        return VerificationUpgradeResult(
+            outcome="rejected",
+            account=account,
+            reason="simulated verification was rejected",
+        )
+
+    previous_level = account.verification_level or VerificationLevel.BASIC
+    account.verification_level = VerificationLevel.VERIFIED
+    session.flush()
+    record_audit(
+        session,
+        actor_id=actor_id or account.id,
+        actor_role=actor_role,
+        action="ACCOUNT_VERIFICATION_UPGRADED",
+        object_type="account",
+        object_id=account.id,
+        details={
+            "previous_level": previous_level.value,
+            "new_level": VerificationLevel.VERIFIED.value,
+        },
+    )
+    return VerificationUpgradeResult(outcome="approved", account=account)
 
 
 class WalletService:

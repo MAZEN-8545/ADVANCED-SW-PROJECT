@@ -17,6 +17,14 @@ class AccountBlockedError(WalletError):
     """The account may view money but cannot start new money-in operations (A24)."""
 
 
+class CustomerOnlyError(WalletError):
+    """Only customer accounts may use the customer-only operation."""
+
+
+class InvalidVerificationOutcomeError(WalletError):
+    """The simulated verification outcome is not approved or rejected."""
+
+
 class InvalidIdempotencyKeyError(WalletError):
     """The idempotency key is missing or outside the accepted length."""
 
