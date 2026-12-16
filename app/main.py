@@ -64,6 +64,7 @@ def create_app(
     application.add_exception_handler(PaymentError, payment_error_handler)
     application.add_exception_handler(WalletError, wallet_error_handler)
     application.add_exception_handler(CatalogError, catalog_error_handler)
+
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)

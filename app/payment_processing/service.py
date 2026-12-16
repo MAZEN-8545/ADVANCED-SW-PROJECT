@@ -9,7 +9,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
@@ -305,8 +306,10 @@ class PaymentService:
     def _reserve(self, payer: Principal, inquiry: BillInquiry, key: str) -> tuple[Payment, bool]:
         with self.sessions.begin() as session:
             now = self.clock()
+            dialect = session.get_bind().dialect.name
+            insert_fn = pg_insert if dialect == "postgresql" else sqlite_insert
             statement = (
-                insert(Payment)
+                insert_fn(Payment)
                 .values(
                     reference=uuid4(),
                     payer_id=payer.account_id,
