@@ -9,3 +9,7 @@ billers:
   AQUACO:
     base_url: "http://localhost:9002"
     timeout_s: 10.0
+
+  TOPUPNET:
+    base_url: "http://localhost:9003"
+    timeout_s: 10.0

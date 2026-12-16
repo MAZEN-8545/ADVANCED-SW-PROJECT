@@ -12,6 +12,7 @@ from app.accounts_wallet.errors import WalletError
 from app.biller_catalog.api import catalog_error_handler
 from app.biller_catalog.api import router as catalog_router
 from app.biller_catalog.errors import CatalogError
+from app.biller_integration.callbacks import router as callbacks_router
 from app.payment_processing import PaymentError, PaymentService
 from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
@@ -64,6 +65,7 @@ def create_app(
     application.add_exception_handler(PaymentError, payment_error_handler)
     application.add_exception_handler(WalletError, wallet_error_handler)
     application.add_exception_handler(CatalogError, catalog_error_handler)
+    application.include_router(callbacks_router)
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)
