@@ -8,6 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.biller_integration.models import BillerCallback
@@ -31,8 +32,10 @@ def _record(session: Session, body: TopUpNetCallback, payload: dict) -> bool:
         "payload": payload,
         "received_at": datetime.now(UTC),
     }
+    dialect = session.get_bind().dialect.name
+    insert_fn = pg_insert if dialect == "postgresql" else sqlite_insert
     stmt = (
-        pg_insert(BillerCallback)
+        insert_fn(BillerCallback)
         .values(**values)
         .on_conflict_do_nothing(index_elements=[BillerCallback.biller, BillerCallback.external_ref])
         .returning(BillerCallback.id)

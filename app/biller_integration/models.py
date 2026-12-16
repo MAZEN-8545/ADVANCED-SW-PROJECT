@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import String, UniqueConstraint
+from sqlalchemy import JSON, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -23,6 +23,6 @@ class BillerCallback(Base):
     external_ref: Mapped[str] = mapped_column(String(200))
     paylink_reference: Mapped[str] = mapped_column(String(200))
     status: Mapped[str] = mapped_column(String(20))
-    payload: Mapped[dict] = mapped_column(JSONB)
+    payload: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
     duplicate_count: Mapped[int] = mapped_column(default=0, server_default="0")
     received_at: Mapped[datetime]
