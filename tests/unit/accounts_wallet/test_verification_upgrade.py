@@ -5,11 +5,18 @@ enforcement remains owned by Fraud Checks and observes the persisted level on th
 next payment.
 """
 
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
 import pytest
 from sqlalchemy import event, select
 
 from app.accounts_wallet import service as wallet_service
-from app.accounts_wallet.errors import AccountBlockedError, WalletError
+from app.accounts_wallet.errors import (
+    AccountBlockedError,
+    AccountNotFoundError,
+    WalletError,
+)
 from app.accounts_wallet.models import (
     Customer,
     Platform,
@@ -118,6 +125,20 @@ def test_already_verified_request_is_idempotent_without_new_audit(db_session):
     assert _entries(db_session) == []
 
 
+def test_already_verified_customer_gets_approved_success_even_for_rejected_outcome(db_session):
+    customer = _seed_customer(db_session)
+    customer.verification_level = VerificationLevel.VERIFIED
+    db_session.flush()
+
+    result = _request(db_session, customer.id, "rejected")
+
+    assert result.outcome == "approved"
+    assert result.reason is None
+    assert result.account.verification_level is VerificationLevel.VERIFIED
+    assert customer.verification_level is VerificationLevel.VERIFIED
+    assert _entries(db_session) == []
+
+
 def test_blocked_customer_is_rejected_without_mutation_or_upgrade_audit(db_session):
     customer = _seed_customer(db_session)
     block_account(db_session, customer.id, reason="suspected fraud")
@@ -126,6 +147,37 @@ def test_blocked_customer_is_rejected_without_mutation_or_upgrade_audit(db_sessi
         _request(db_session, customer.id, "approved")
 
     assert customer.verification_level is VerificationLevel.BASIC
+    assert _entries(db_session) == []
+
+
+def test_future_temporary_block_prevents_upgrade_without_mutation_or_audit(db_session):
+    customer = _seed_customer(db_session)
+    customer.blocked_until = datetime.now(UTC) + timedelta(minutes=10)
+    db_session.flush()
+
+    with pytest.raises(AccountBlockedError, match="account blocked"):
+        _request(db_session, customer.id, "approved")
+
+    assert customer.verification_level is VerificationLevel.BASIC
+    assert _entries(db_session) == []
+
+
+def test_expired_temporary_block_allows_upgrade(db_session):
+    customer = _seed_customer(db_session)
+    customer.blocked_until = datetime.now(UTC) - timedelta(minutes=1)
+    db_session.flush()
+
+    result = _request(db_session, customer.id, "approved")
+
+    assert result.outcome == "approved"
+    assert result.account.verification_level is VerificationLevel.VERIFIED
+    assert len(_entries(db_session)) == 1
+
+
+def test_unknown_account_raises_not_found_without_audit(db_session):
+    with pytest.raises(AccountNotFoundError, match="account not found"):
+        _request(db_session, uuid4(), "approved")
+
     assert _entries(db_session) == []
 
 

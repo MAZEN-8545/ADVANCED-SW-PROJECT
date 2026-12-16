@@ -308,6 +308,21 @@ def test_route_commits_successful_state_and_audit_changes(api_env):
         assert entry.details["new_level"] == "VERIFIED"
 
 
+def test_unknown_customer_account_returns_not_found(api_env):
+    client, testing_session, auth = api_env
+
+    response = client.post(
+        ENDPOINT,
+        json=_payload("approved"),
+        headers=_auth(auth, uuid4()),
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "account not found"}
+    with testing_session() as session:
+        assert _upgrade_entries(session) == []
+
+
 def test_blocked_customer_is_rejected_without_mutation_or_upgrade_audit(api_env):
     client, testing_session, auth = api_env
     customer_id = _seed_customer(testing_session)
@@ -339,6 +354,31 @@ def test_already_verified_customer_gets_idempotent_success_without_new_audit(api
     response = client.post(
         ENDPOINT,
         json=_payload("approved"),
+        headers=_auth(auth, customer_id),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "outcome": "approved",
+        "verification_level": "VERIFIED",
+        "reason": None,
+    }
+    with testing_session() as session:
+        customer = session.get(Customer, customer_id)
+        assert customer.verification_level is VerificationLevel.VERIFIED
+        assert _upgrade_entries(session) == []
+
+
+def test_already_verified_customer_is_idempotent_even_for_rejected_outcome(api_env):
+    client, testing_session, auth = api_env
+    customer_id = _seed_customer(
+        testing_session,
+        verification_level=VerificationLevel.VERIFIED,
+    )
+
+    response = client.post(
+        ENDPOINT,
+        json=_payload("rejected"),
         headers=_auth(auth, customer_id),
     )
 
