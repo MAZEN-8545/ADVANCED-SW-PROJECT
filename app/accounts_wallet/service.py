@@ -16,7 +16,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountAlreadyBlockedError,
     AccountBlockedError,
+    AccountNotBlockedError,
     AccountNotFoundError,
     CustomerOnlyError,
     DuplicateHoldError,
@@ -26,6 +28,8 @@ from app.accounts_wallet.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidAmountError,
+    InvalidBlockedUntilError,
+    InvalidBlockReasonError,
     InvalidCardError,
     InvalidIdempotencyKeyError,
     InvalidReferenceError,
@@ -203,10 +207,19 @@ def block_account(
     actor_id: uuid.UUID | None = None,
     actor_role: str = "system",
 ) -> Account:
-    """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26)."""
+    """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26).
+
+    A block with no ``blocked_until`` is permanent. A temporary block stops restricting
+    operations once the expiry passes. Blocking an already blocked account is rejected
+    without overwriting the active block or adding a second audit row.
+    """
+    reason = _block_reason(reason)
+    blocked_until = _blocked_until(blocked_until)
     account = find_account(session, account_id)
+    if account.is_blocked_at(datetime.now(UTC)):
+        raise AccountAlreadyBlockedError("account is already blocked")
     account.status = AccountStatus.BLOCKED
-    account.block_reason = reason.strip()
+    account.block_reason = reason
     account.blocked_until = blocked_until
     session.flush()
     record_audit(
@@ -230,6 +243,8 @@ def unblock_account(
     actor_role: str = "system",
 ) -> Account:
     account = find_account(session, account_id)
+    if not account.is_blocked_at(datetime.now(UTC)):
+        raise AccountNotBlockedError("account is not blocked")
     previous_reason = account.block_reason
     account.status = AccountStatus.ACTIVE
     account.block_reason = None
@@ -927,6 +942,30 @@ def _as_money(value: Decimal | int | float | None) -> Decimal:
     if isinstance(value, Decimal):
         return value
     return Decimal(str(value))
+
+
+def _block_reason(reason: str) -> str:
+    if not isinstance(reason, str):
+        raise InvalidBlockReasonError("block reason must not be empty")
+    trimmed = reason.strip()
+    if not trimmed:
+        raise InvalidBlockReasonError("block reason must not be empty")
+    if len(trimmed) > 200:
+        raise InvalidBlockReasonError("block reason must be at most 200 characters")
+    return trimmed
+
+
+def _blocked_until(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, datetime):
+        raise InvalidBlockedUntilError("blocked_until must be a datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise InvalidBlockedUntilError("blocked_until must include a timezone")
+    value = value.astimezone(UTC)
+    if value <= datetime.now(UTC):
+        raise InvalidBlockedUntilError("blocked_until must be in the future")
+    return value
 
 
 def _positive_amount(amount: Decimal) -> Decimal:

@@ -9,10 +9,14 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountAlreadyBlockedError,
     AccountBlockedError,
+    AccountNotBlockedError,
     AccountNotFoundError,
     CustomerOnlyError,
     IdempotencyConflictError,
+    InvalidBlockedUntilError,
+    InvalidBlockReasonError,
     InvalidCardError,
     InvalidIdempotencyKeyError,
     InvalidVerificationOutcomeError,
@@ -23,7 +27,9 @@ from app.accounts_wallet.errors import (
 )
 from app.accounts_wallet.models import TopUpStatus
 from app.accounts_wallet.schemas import (
+    AccountBlockRequest,
     AccountResponse,
+    AccountStatusResponse,
     AgentCreate,
     AgentResponse,
     AgentTopUpRequest,
@@ -37,10 +43,12 @@ from app.accounts_wallet.schemas import (
 )
 from app.accounts_wallet.service import (
     WalletService,
+    block_account,
     find_account,
     register_agent,
     register_customer,
     request_verification_upgrade,
+    unblock_account,
 )
 from app.payment_processing.contracts import AuthPort, Principal
 from app.shared.db import get_session
@@ -58,10 +66,14 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
         (PhoneAlreadyRegisteredError, 409),
         (TerminalCodeAlreadyRegisteredError, 409),
         (IdempotencyConflictError, 409),
+        (AccountAlreadyBlockedError, 409),
+        (AccountNotBlockedError, 409),
         (AccountBlockedError, 403),
         (CustomerOnlyError, 403),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
+        (InvalidBlockReasonError, 422),
+        (InvalidBlockedUntilError, 422),
         (InvalidCardError, 422),
         (InvalidIdempotencyKeyError, 422),
         (InvalidVerificationOutcomeError, 422),
@@ -101,6 +113,12 @@ def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Princ
     return principal
 
 
+def staff_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role not in STAFF_ROLES:
+        raise HTTPException(403, "staff role required")
+    return principal
+
+
 def agent_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
     if principal.role != "agent":
         raise HTTPException(403, "agent role required")
@@ -116,6 +134,7 @@ def customer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Pr
 Caller = Annotated[Principal, Depends(get_principal)]
 Payer = Annotated[Principal, Depends(payer_only)]
 Admin = Annotated[Principal, Depends(admin_only)]
+Staff = Annotated[Principal, Depends(staff_only)]
 AgentPayer = Annotated[Principal, Depends(agent_only)]
 Customer = Annotated[Principal, Depends(customer_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
@@ -183,6 +202,37 @@ def read_account(account_id: UUID, caller: Caller, session: SessionDep):
     if caller.account_id != account_id and caller.role not in STAFF_ROLES:
         raise HTTPException(403, "forbidden")
     return find_account(session, account_id)
+
+
+@router.post("/accounts/{account_id}/block", response_model=AccountStatusResponse)
+def block_account_route(
+    account_id: UUID,
+    body: AccountBlockRequest,
+    staff: Staff,
+    session: SessionDep,
+):
+    account = block_account(
+        session,
+        account_id,
+        reason=body.reason,
+        blocked_until=body.blocked_until,
+        actor_id=staff.account_id,
+        actor_role=staff.role,
+    )
+    session.commit()
+    return account
+
+
+@router.post("/accounts/{account_id}/unblock", response_model=AccountStatusResponse)
+def unblock_account_route(account_id: UUID, staff: Staff, session: SessionDep):
+    account = unblock_account(
+        session,
+        account_id,
+        actor_id=staff.account_id,
+        actor_role=staff.role,
+    )
+    session.commit()
+    return account
 
 
 @router.get("/wallet/balance", response_model=WalletBalanceResponse)
