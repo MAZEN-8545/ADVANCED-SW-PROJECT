@@ -161,6 +161,8 @@ def create_app():
             )
 
         # Validate signature before checking idempotency.
+        # Our own decision (not in ElectroCo contract): missing/blank
+        # X-Signature is rejected with 401 INVALID_SIGNATURE.
         if not request.headers.get("X-Signature", "").strip():
             code = "INVALID_SIGNATURE"
             return JSONResponse(
