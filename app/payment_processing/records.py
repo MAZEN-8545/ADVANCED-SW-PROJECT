@@ -1,9 +1,14 @@
-"""Payment history, support reads and the separate FR-27 refund workflow."""
+"""Payment history, support reads, daily totals and the separate FR-27 refund workflow."""
 
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
+from app.shared.audit import AuditEntry, record_audit
 
 from .contracts import PaymentError, PaymentFee, Principal
 from .models import NotificationOutbox, Payment, PaymentEvent, RefundRequest
@@ -68,6 +73,14 @@ def support_details(service: PaymentService, reference: UUID) -> dict:
         ).all()
         notifications = service.ports.notifications.history(session, reference)
         delivered_ids = {str(notice.get("id")) for notice in notifications}
+        audit = session.scalars(
+            select(AuditEntry)
+            .where(
+                AuditEntry.object_type == "payment",
+                AuditEntry.object_id == str(reference),
+            )
+            .order_by(AuditEntry.id)
+        ).all()
         return {
             "payment": payment,
             "payer_id": payment.payer_id,
@@ -82,7 +95,22 @@ def support_details(service: PaymentService, reference: UUID) -> dict:
                 ),
             ],
             "refund": session.get(RefundRequest, reference),
+            "audit": audit,
         }
+
+
+def payment_audit(service: PaymentService, reference: UUID) -> list[AuditEntry]:
+    with service.sessions() as session:
+        if session.get(Payment, reference) is None:
+            raise PaymentError(404, "payment not found")
+        return session.scalars(
+            select(AuditEntry)
+            .where(
+                AuditEntry.object_type == "payment",
+                AuditEntry.object_id == str(reference),
+            )
+            .order_by(AuditEntry.id)
+        ).all()
 
 
 def request_refund(
@@ -110,6 +138,17 @@ def request_refund(
             reason,
             actor_id=str(payer.account_id),
             actor_role=payer.role,
+        )
+        record_audit(
+            session,
+            actor_id=payer.account_id,
+            actor_role=payer.role,
+            action="REFUND_REQUESTED",
+            reason=reason,
+            object_type="payment",
+            object_id=reference,
+            details={"amount": str(payment.total)},
+            occurred_at=refund.requested_at,
         )
         return refund
 
@@ -140,6 +179,17 @@ def approve_refund(
         refund.approved_by = staff.account_id
         refund.approved_at = service.clock()
         refund.refunded_amount = payment.total
+        record_audit(
+            session,
+            actor_id=staff.account_id,
+            actor_role=staff.role,
+            action="FEE_INCOME_REVERSED",
+            reason=refund.reason,
+            object_type="payment",
+            object_id=reference,
+            details={"fee": str(payment.fee), "commission": str(payment.commission)},
+            occurred_at=refund.approved_at,
+        )
         service.add_event(
             session,
             payment,
@@ -149,4 +199,78 @@ def approve_refund(
             actor_id=str(staff.account_id),
             actor_role=staff.role,
         )
+        record_audit(
+            session,
+            actor_id=staff.account_id,
+            actor_role=staff.role,
+            action="REFUND_APPROVED",
+            reason=refund.reason,
+            object_type="payment",
+            object_id=reference,
+            details={"amount": str(payment.total), "payer_id": str(payment.payer_id)},
+            occurred_at=refund.approved_at,
+        )
         return refund
+
+
+def _money(value) -> Decimal:
+    return Decimal(str(value or 0)).quantize(Decimal("0.01"))
+
+
+def daily_totals(service: PaymentService, day: date | None = None) -> dict:
+    """FR-28 business-day totals in the configured timezone.
+
+    Completions are bucketed by the payment's final transition time, and refunds approved
+    that day reverse fee income and commission. Failures per biller count Failed/Refunded
+    outcomes (validation rejections never reached a biller).
+    """
+    zone = ZoneInfo(service.rules.timezone)
+    target = day or service.clock().astimezone(zone).date()
+    start = datetime.combine(target, time.min, tzinfo=zone).astimezone(UTC)
+    end = datetime.combine(target + timedelta(days=1), time.min, tzinfo=zone).astimezone(UTC)
+
+    with service.sessions() as session:
+        count, value, fee, commission = session.execute(
+            select(
+                func.count(),
+                func.coalesce(func.sum(Payment.amount), 0),
+                func.coalesce(func.sum(Payment.fee), 0),
+                func.coalesce(func.sum(Payment.commission), 0),
+            ).where(
+                Payment.status == PaymentStatus.COMPLETED,
+                Payment.updated_at >= start,
+                Payment.updated_at < end,
+            )
+        ).one()
+        reversed_fee, reversed_commission = session.execute(
+            select(
+                func.coalesce(func.sum(Payment.fee), 0),
+                func.coalesce(func.sum(Payment.commission), 0),
+            )
+            .join(RefundRequest, RefundRequest.reference == Payment.reference)
+            .where(RefundRequest.approved_at >= start, RefundRequest.approved_at < end)
+        ).one()
+        failures = session.execute(
+            select(Payment.biller_code, func.count())
+            .where(
+                Payment.status.in_([PaymentStatus.FAILED, PaymentStatus.REFUNDED]),
+                Payment.updated_at >= start,
+                Payment.updated_at < end,
+            )
+            .group_by(Payment.biller_code)
+            .order_by(Payment.biller_code)
+        ).all()
+
+    return {
+        "day": target,
+        "timezone": service.rules.timezone,
+        "currency": service.rules.currency,
+        "payments_count": int(count),
+        "payments_value": _money(value),
+        "fees_earned": _money(fee) - _money(reversed_fee),
+        "commissions_paid": _money(commission) - _money(reversed_commission),
+        "failures_by_biller": [
+            {"biller_code": biller_code, "count": int(failure_count)}
+            for biller_code, failure_count in failures
+        ],
+    }

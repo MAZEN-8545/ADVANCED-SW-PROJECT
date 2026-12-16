@@ -14,6 +14,6 @@ Names of classes, states and tables must match across all diagrams and the requi
 
 ## Phase 2 — Payment Processing
 
-- [Architecture decisions](../adr/001-layered-modular-monolith.md): [module communication](../adr/002-module-communication.md) and [data ownership](../adr/003-data-ownership.md).
+- [Architecture decisions](../adr/001-layered-modular-monolith.md): [module communication](../adr/002-module-communication.md), [data ownership](../adr/003-data-ownership.md) and [audit trail](../adr/004-audit-trail.md).
 - [Architecture analysis](payment-architecture-analysis.md) and [State/Command pattern notes and TDD evidence](payment-patterns.md).
 - [Payment API and owner integration contracts](../payment-api.md).

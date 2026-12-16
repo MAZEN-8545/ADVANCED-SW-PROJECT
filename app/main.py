@@ -6,9 +6,16 @@ from fastapi import Depends, FastAPI, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.accounts_wallet.api import router as accounts_router
+from app.accounts_wallet.api import wallet_error_handler
+from app.accounts_wallet.errors import WalletError
+from app.biller_catalog.api import catalog_error_handler
+from app.biller_catalog.api import router as catalog_router
+from app.biller_catalog.errors import CatalogError
 from app.payment_processing import PaymentError, PaymentService
 from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
+from app.payment_processing.contracts import AuthPort
 from app.payment_processing.retries import PaymentWorker
 from app.shared.config import get_settings
 from app.shared.db import get_session
@@ -33,7 +40,10 @@ def health(response: Response, session: DbSession) -> dict:
     }
 
 
-def create_app(payment_service: PaymentService | None = None) -> FastAPI:
+def create_app(
+    payment_service: PaymentService | None = None,
+    auth: AuthPort | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         if payment_service is None:
@@ -49,9 +59,14 @@ def create_app(payment_service: PaymentService | None = None) -> FastAPI:
 
     application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
     application.state.payment_service = payment_service
+    application.state.auth = auth
     application.get("/health", tags=["system"])(health)
     application.add_exception_handler(PaymentError, payment_error_handler)
+    application.add_exception_handler(WalletError, wallet_error_handler)
+    application.add_exception_handler(CatalogError, catalog_error_handler)
     application.include_router(payment_router)
+    application.include_router(accounts_router)
+    application.include_router(catalog_router)
     return application
 
 

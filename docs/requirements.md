@@ -415,6 +415,9 @@ Questions the AI raised when asked "what is unclear in this brief?", plus ones t
 - The ElectroCo v2 change request (piasters, signed requests, new field names) is a Phase 2 item. Phase 1 designs the adapter boundary so that only the ElectroCo integration changes.
 - Business-rule values (section 2.6 of the brief) live in `config/business_rules.yaml` as defaults and move to database-backed configuration for FR-24.
 - Open item for Phase 2: the final broker choice (RabbitMQ or Redis) will be recorded in an ADR.
+- Audit (US-30, FR-25, NFR-5): the shared append-only `audit_log` and the payment/refund wiring are implemented (ADR 004). Accounts & Wallet writes rows for registration, agent creation, block/unblock and card/agent top-ups; payment-side fee and notification handoffs are audited too. Catalog, Fraud, verification and runtime fee/limit configuration actions still need to call the same `record_audit` seam once those modules exist.
+- Daily totals (US-33, FR-28, Could): `GET /api/admin/daily-totals` reports completed payment count and value, fees earned, commissions paid and failures per biller for a Cairo business day; refunds approved that day reverse fee income and commission.
+- Authentication (A27): `AuthPort` remains a seam with no concrete implementation on this branch, so user routes return `401` until the owning module binds one. Tests inject a fake authenticator.
 
 
 ## Appendix A: use-case overview diagram
