@@ -88,7 +88,8 @@ MONEY = Numeric(14, 2)
 PLATFORM_ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 PLATFORM_WALLET_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 
-
+"""Payment Processing, on the other hand, has a payer_id 
+that identifies the account involved in the payment."""
 class Account(Base):
     """Customer, agent or platform account stored in one table."""
 
