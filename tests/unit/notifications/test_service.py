@@ -7,10 +7,12 @@ caller's SQLAlchemy session.
 """
 
 import inspect
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -61,6 +63,35 @@ class FakeProvider:
         self.calls.append((target, message))
 
 
+class FakeDialect:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class FakeBind:
+    def __init__(self, dialect_name: str) -> None:
+        self.dialect = FakeDialect(dialect_name)
+
+
+class RecordingSession:
+    """Minimal session double for dialect, clock, and statement inspection tests."""
+
+    def __init__(self, dialect_name: str) -> None:
+        self.bind = FakeBind(dialect_name)
+        self.scalar_calls = 0
+        self.executed: list[object] = []
+
+    def get_bind(self) -> FakeBind:
+        return self.bind
+
+    def scalar(self, statement):
+        self.scalar_calls += 1
+        return None
+
+    def execute(self, statement):
+        self.executed.append(statement)
+
+
 @pytest.fixture()
 def db_session():
     """Isolated in-memory SQLite session, matching the project's unit-test convention."""
@@ -98,7 +129,9 @@ def _service(
     *,
     renderer: RecordingRenderer | None = None,
     observers: list | None = None,
+    clock=None,
 ) -> NotificationService:
+    kwargs = {"clock": clock} if clock is not None else {}
     return NotificationService(
         renderer=renderer if renderer is not None else RecordingRenderer(),
         observers=(
@@ -109,6 +142,7 @@ def _service(
                 RecordingObserver(NotificationChannel.PUSH),
             ]
         ),
+        **kwargs,
     )
 
 
@@ -258,3 +292,143 @@ def test_enqueue_does_not_commit_supplied_session(db_session, monkeypatch):
     assert commits == []
     db_session.rollback()
     assert _rows(db_session) == []
+
+
+def test_enqueue_does_not_rollback_or_close_supplied_session(db_session, monkeypatch):
+    rollbacks: list[bool] = []
+    closes: list[bool] = []
+    monkeypatch.setattr(db_session, "rollback", lambda: rollbacks.append(True))
+    monkeypatch.setattr(db_session, "close", lambda: closes.append(True))
+    service = _service()
+
+    service.enqueue(db_session, _notice())
+
+    assert rollbacks == []
+    assert closes == []
+
+
+@pytest.mark.parametrize("observers", [[], (), iter(())])
+def test_service_rejects_empty_observer_collection(observers):
+    with pytest.raises(ValueError, match=r"(?i)at least one observer"):
+        NotificationService(renderer=RecordingRenderer(), observers=observers)
+
+
+@pytest.mark.parametrize(
+    ("dialect_name", "sqlalchemy_dialect"),
+    [
+        ("postgresql", postgresql.dialect()),
+        ("sqlite", sqlite.dialect()),
+    ],
+)
+def test_enqueue_supports_postgresql_and_sqlite_with_on_conflict(dialect_name, sqlalchemy_dialect):
+    session = RecordingSession(dialect_name)
+    service = _service()
+
+    service.enqueue(session, _notice())
+
+    assert len(session.executed) == 1
+    statement_sql = str(session.executed[0].compile(dialect=sqlalchemy_dialect))
+    assert "INSERT INTO notifications" in statement_sql
+    assert "ON CONFLICT" in statement_sql
+    assert "DO NOTHING" in statement_sql
+
+
+@pytest.mark.parametrize("dialect_name", ["mysql", "oracle"])
+def test_enqueue_rejects_unsupported_dialect_before_database_work(dialect_name):
+    renderer = RecordingRenderer()
+    session = RecordingSession(dialect_name)
+    service = _service(renderer=renderer)
+
+    with pytest.raises(NotImplementedError, match=rf"(?i)unsupported.*{dialect_name}"):
+        service.enqueue(session, _notice())
+
+    assert session.scalar_calls == 0
+    assert session.executed == []
+    assert renderer.calls == []
+
+
+def test_enqueue_precheck_skips_rendering_for_duplicate_notice(db_session):
+    renderer = RecordingRenderer()
+    service = _service(renderer=renderer)
+    notice = _notice()
+
+    service.enqueue(db_session, notice)
+    service.enqueue(db_session, notice)
+
+    assert len(renderer.calls) == 1
+
+
+def test_enqueue_database_conflict_protection_when_precheck_misses(db_session, monkeypatch):
+    service = _service()
+    notice = _notice()
+
+    service.enqueue(db_session, notice)
+    original_rows = _rows(db_session)
+    original_ids = {row.id for row in original_rows}
+    for row in original_rows:
+        row.content = "preserved content"
+    db_session.flush()
+
+    monkeypatch.setattr(service, "_already_enqueued", lambda *args, **kwargs: False)
+
+    service.enqueue(db_session, notice)
+
+    rows_after = _rows(db_session)
+    assert len(rows_after) == 2
+    assert {row.id for row in rows_after} == original_ids
+    assert all(row.content == "preserved content" for row in rows_after)
+
+
+def test_enqueue_uses_injected_clock_with_timezone_aware_utc_timestamps():
+    fixed = datetime(2026, 12, 17, 12, 30, tzinfo=UTC)
+    clock_calls: list[bool] = []
+
+    def clock() -> datetime:
+        clock_calls.append(True)
+        return fixed
+
+    session = RecordingSession("sqlite")
+    service = _service(clock=clock)
+
+    service.enqueue(session, _notice())
+
+    assert clock_calls == [True]
+    assert len(session.executed) == 1
+    params = session.executed[0].compile().params
+    created = [value for key, value in params.items() if key.startswith("created_at_")]
+    next_retry = [value for key, value in params.items() if key.startswith("next_retry_at_")]
+    assert created == [fixed, fixed]
+    assert next_retry == [fixed, fixed]
+    assert all(
+        value.tzinfo is not None and value.utcoffset() == timedelta(0)
+        for value in created + next_retry
+    )
+
+
+def test_enqueue_default_clock_produces_timezone_aware_utc_timestamps():
+    session = RecordingSession("sqlite")
+    service = _service()
+    before = datetime.now(UTC)
+
+    service.enqueue(session, _notice())
+
+    after = datetime.now(UTC)
+    params = session.executed[0].compile().params
+    timestamps = [
+        value for key, value in params.items() if key.startswith(("created_at_", "next_retry_at_"))
+    ]
+    assert len(timestamps) == 4
+    for value in timestamps:
+        assert value.tzinfo is not None
+        assert value.utcoffset() == timedelta(0)
+        assert before <= value <= after
+
+
+def test_enqueue_rejects_naive_clock_timestamp():
+    session = RecordingSession("sqlite")
+    service = _service(clock=lambda: datetime(2026, 12, 17, 12, 30))
+
+    with pytest.raises(ValueError, match=r"(?i)timezone-aware"):
+        service.enqueue(session, _notice())
+
+    assert session.executed == []
