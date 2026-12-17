@@ -48,7 +48,9 @@ def parse_settlement_csv(text: str) -> list[SettlementRow]:
             raise SettlementFormatError("amount needs exactly two decimals", line)
         if status not in ("SUCCESS", "FAILED"):
             raise SettlementFormatError("status must be SUCCESS or FAILED", line)
-        parsed.append(SettlementRow(
-            raw["biller_reference"], reference, Decimal(amount), status, raw["paid_at"]
-        ))
+        parsed.append(
+            SettlementRow(
+                raw["biller_reference"], reference, Decimal(amount), status, raw["paid_at"]
+            )
+        )
     return parsed

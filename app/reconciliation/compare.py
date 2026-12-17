@@ -52,41 +52,74 @@ def compare(payments: list[PaymentRecord], rows: list[SettlementRow]) -> list[Di
         repeats[ref] = repeats.get(ref, 0) + 1
         first.setdefault(ref, row)
     found = [
-        _diff(ours.get(ref), first[ref], DiscrepancyKind.DUPLICATE_IN_FILE,
-              f"reference appears {count} times; first occurrence compared")
-        for ref, count in repeats.items() if count > 1
+        _diff(
+            ours.get(ref),
+            first[ref],
+            DiscrepancyKind.DUPLICATE_IN_FILE,
+            f"reference appears {count} times; first occurrence compared",
+        )
+        for ref, count in repeats.items()
+        if count > 1
     ]
     for ref, row in first.items():
         if (payment := ours.get(ref)) is None:
-            found.append(_diff(None, row, DiscrepancyKind.MISSING_IN_PAYLINK,
-                               "reference is unknown to PayLink"))
+            found.append(
+                _diff(
+                    None, row, DiscrepancyKind.MISSING_IN_PAYLINK, "reference is unknown to PayLink"
+                )
+            )
         else:
             found.extend(_compare_row(payment, row))
     for ref, payment in ours.items():
         if ref not in first and payment.status == "Completed":
-            found.append(_diff(payment, None, DiscrepancyKind.MISSING_AT_BILLER,
-                               "Completed payment is absent from the settlement file"))
+            found.append(
+                _diff(
+                    payment,
+                    None,
+                    DiscrepancyKind.MISSING_AT_BILLER,
+                    "Completed payment is absent from the settlement file",
+                )
+            )
     return sorted(found, key=lambda item: (item.paylink_reference, item.kind.value))
 
 
 def _compare_row(payment: PaymentRecord, row: SettlementRow) -> list[Discrepancy]:
     """Compare one payment with its settlement row."""
     if payment.status in _MANUAL:
-        return [_diff(payment, row, DiscrepancyKind.STATUS_MISMATCH,
-                      f"{payment.status} row needs manual resolution")]
+        return [
+            _diff(
+                payment,
+                row,
+                DiscrepancyKind.STATUS_MISMATCH,
+                f"{payment.status} row needs manual resolution",
+            )
+        ]
     expected = _EXPECTED.get(payment.status)
     found = []
     if expected is not None and row.status != expected:
-        found.append(_diff(payment, row, DiscrepancyKind.STATUS_MISMATCH,
-                           f"expected {expected} in the file, found {row.status}"))
+        found.append(
+            _diff(
+                payment,
+                row,
+                DiscrepancyKind.STATUS_MISMATCH,
+                f"expected {expected} in the file, found {row.status}",
+            )
+        )
     if expected is not None and payment.amount != row.amount:
-        found.append(_diff(payment, row, DiscrepancyKind.AMOUNT_MISMATCH,
-                           f"PayLink {payment.amount} differs from biller {row.amount}"))
+        found.append(
+            _diff(
+                payment,
+                row,
+                DiscrepancyKind.AMOUNT_MISMATCH,
+                f"PayLink {payment.amount} differs from biller {row.amount}",
+            )
+        )
     return found
 
 
-def _diff(payment: PaymentRecord | None, row: SettlementRow | None, kind: DiscrepancyKind,
-          detail: str) -> Discrepancy:
+def _diff(
+    payment: PaymentRecord | None, row: SettlementRow | None, kind: DiscrepancyKind, detail: str
+) -> Discrepancy:
     """Build one discrepancy from whichever sides exist."""
     ref = (payment or row).paylink_reference
     ours = (payment.status, payment.amount) if payment else (None, None)
