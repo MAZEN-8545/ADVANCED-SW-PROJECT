@@ -1,5 +1,6 @@
 """FastAPI boundary for Accounts & Wallet."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -25,7 +26,7 @@ from app.accounts_wallet.errors import (
     WalletError,
     WalletNotFoundError,
 )
-from app.accounts_wallet.models import TopUpStatus
+from app.accounts_wallet.models import Account, AccountStatus, Agent, TopUpStatus
 from app.accounts_wallet.schemas import (
     AccountBlockRequest,
     AccountResponse,
@@ -142,6 +143,38 @@ Offset = Annotated[int, Query(ge=0)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]
 
 
+def _account_response(account: Account) -> AccountResponse:
+    """Project effective status and current block metadata without mutating the ORM row."""
+    status = (
+        AccountStatus.BLOCKED if account.is_blocked_at(datetime.now(UTC)) else AccountStatus.ACTIVE
+    )
+    blocked_until = account.blocked_until
+    if blocked_until is not None:
+        if blocked_until.tzinfo is None or blocked_until.utcoffset() is None:
+            blocked_until = blocked_until.replace(tzinfo=UTC)
+        else:
+            blocked_until = blocked_until.astimezone(UTC)
+    data = {
+        "id": account.id,
+        "kind": account.kind,
+        "display_name": account.display_name,
+        "phone_number": account.phone_number,
+        "email": account.email,
+        "status": status,
+        "block_reason": account.block_reason,
+        "blocked_until": blocked_until,
+        "verification_level": account.verification_level,
+    }
+    if isinstance(account, Agent):
+        return AgentResponse(
+            **data,
+            terminal_code=account.terminal_code,
+            shop_name=account.shop_name,
+            shop_address=account.shop_address,
+        )
+    return AccountResponse(**data)
+
+
 @router.post("/accounts/customers", response_model=AccountResponse, status_code=201)
 def create_customer(body: CustomerCreate, session: SessionDep):
     account, _wallet = register_customer(
@@ -151,7 +184,7 @@ def create_customer(body: CustomerCreate, session: SessionDep):
         email=body.email,
     )
     session.commit()
-    return account
+    return _account_response(account)
 
 
 @router.post("/accounts/agents", response_model=AgentResponse, status_code=201)
@@ -168,12 +201,12 @@ def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
         actor_role=_admin.role,
     )
     session.commit()
-    return agent
+    return _account_response(agent)
 
 
 @router.get("/accounts/me", response_model=AccountResponse)
 def read_my_account(caller: Caller, session: SessionDep):
-    return find_account(session, caller.account_id)
+    return _account_response(find_account(session, caller.account_id))
 
 
 @router.post("/accounts/me/verification-requests", response_model=VerificationUpgradeResponse)
@@ -201,7 +234,7 @@ def create_verification_request(
 def read_account(account_id: UUID, caller: Caller, session: SessionDep):
     if caller.account_id != account_id and caller.role not in STAFF_ROLES:
         raise HTTPException(403, "forbidden")
-    return find_account(session, account_id)
+    return _account_response(find_account(session, account_id))
 
 
 @router.post("/accounts/{account_id}/block", response_model=AccountStatusResponse)

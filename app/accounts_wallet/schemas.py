@@ -5,7 +5,14 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from app.accounts_wallet.models import (
     AccountKind,
@@ -72,6 +79,8 @@ class AccountResponse(BaseModel):
     phone_number: str | None
     email: str | None
     status: AccountStatus
+    block_reason: str | None
+    blocked_until: AwareDatetime | None
     verification_level: VerificationLevel | None
 
 

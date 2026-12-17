@@ -191,8 +191,21 @@ def register_agent(
 
 
 def find_account(session: Session, account_id: uuid.UUID) -> Account:
-    """Return one account or raise the domain's not-found error."""
+    """Return one account without locking it or raise the domain's not-found error."""
     account = session.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("account not found")
+    return account
+
+
+def _lock_account(session: Session, account_id: uuid.UUID) -> Account:
+    """Fetch an account with a row lock until the caller ends its transaction."""
+    account = session.scalar(
+        select(Account)
+        .where(Account.id == account_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if account is None:
         raise AccountNotFoundError("account not found")
     return account
@@ -215,7 +228,7 @@ def block_account(
     """
     reason = _block_reason(reason)
     blocked_until = _blocked_until(blocked_until)
-    account = find_account(session, account_id)
+    account = _lock_account(session, account_id)
     if account.is_blocked_at(datetime.now(UTC)):
         raise AccountAlreadyBlockedError("account is already blocked")
     account.status = AccountStatus.BLOCKED
@@ -242,7 +255,7 @@ def unblock_account(
     actor_id: uuid.UUID | None = None,
     actor_role: str = "system",
 ) -> Account:
-    account = find_account(session, account_id)
+    account = _lock_account(session, account_id)
     if not account.is_blocked_at(datetime.now(UTC)):
         raise AccountNotBlockedError("account is not blocked")
     previous_reason = account.block_reason
@@ -292,7 +305,7 @@ def request_verification_upgrade(
     ):
         raise InvalidVerificationOutcomeError("invalid simulated verification outcome")
 
-    account = find_account(session, account_id)
+    account = _lock_account(session, account_id)
     if account.kind is not AccountKind.CUSTOMER:
         raise CustomerOnlyError("only customers can request verification upgrades")
 
