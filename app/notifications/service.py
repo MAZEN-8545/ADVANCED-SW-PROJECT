@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session
 
 from app.payment_processing.contracts import PaymentNotice
 
+from .directory import RecipientDirectory
 from .models import Notification, NotificationStatus
-from .observers import NotificationObserver
+from .observers import DeliveryRequest, NotificationObserver, Recipient
 from .templates import TemplateContext, TemplateRenderer
 
 SUPPORTED_DIALECTS = frozenset({"postgresql", "sqlite"})
@@ -31,12 +32,15 @@ class NotificationService:
         self,
         renderer: TemplateRenderer,
         observers: Iterable[NotificationObserver],
+        recipient_directory: RecipientDirectory,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._renderer = renderer
         self._observers = list(observers)
         if not self._observers:
             raise ValueError("NotificationService requires at least one observer")
+        self._observers_by_channel = {observer.channel: observer for observer in self._observers}
+        self._recipient_directory = recipient_directory
         self._clock = clock
 
     def enqueue(self, session: Session, notice: PaymentNotice) -> None:
@@ -77,6 +81,43 @@ class NotificationService:
         )
         session.execute(statement)
 
+    def dispatch_due(
+        self,
+        session: Session,
+        now: datetime | None = None,
+        limit: int = 20,
+    ) -> None:
+        """Attempt delivery for due PENDING notifications in bounded batches."""
+        dispatch_time = self._resolve_now(now)
+        rows = session.scalars(
+            select(Notification)
+            .where(
+                Notification.status == NotificationStatus.PENDING,
+                Notification.next_retry_at <= dispatch_time,
+            )
+            .order_by(Notification.next_retry_at, Notification.id)
+            .limit(limit)
+        ).all()
+
+        for notification in rows:
+            recipient = self._recipient_directory.lookup(session, notification.recipient_account_id)
+            if recipient is None:
+                recipient = Recipient(account_id=notification.recipient_account_id)
+            observer = self._observers_by_channel[notification.channel]
+            result = observer.deliver(
+                DeliveryRequest(content=notification.content, recipient=recipient)
+            )
+            notification.attempt_count += 1
+            notification.last_attempt_at = dispatch_time
+            if result.delivered:
+                notification.status = NotificationStatus.SENT
+                notification.last_error = None
+                notification.next_retry_at = None
+            else:
+                notification.last_error = result.error
+
+        session.flush()
+
     def _dialect(self, session: Session) -> str:
         dialect = session.get_bind().dialect.name
         if dialect not in SUPPORTED_DIALECTS:
@@ -84,10 +125,22 @@ class NotificationService:
         return dialect
 
     def _now(self) -> datetime:
-        now = self._clock()
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise ValueError("NotificationService clock must return a timezone-aware datetime")
-        return now.astimezone(UTC)
+        return self._normalize_timezone_aware(
+            self._clock(), "NotificationService clock must return a timezone-aware datetime"
+        )
+
+    def _resolve_now(self, now: datetime | None) -> datetime:
+        if now is None:
+            return self._now()
+        return self._normalize_timezone_aware(
+            now, "dispatch_due now must be a timezone-aware datetime"
+        )
+
+    @staticmethod
+    def _normalize_timezone_aware(value: datetime, message: str) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(message)
+        return value.astimezone(UTC)
 
     def _already_enqueued(self, session: Session, notice_id: UUID) -> bool:
         return (
