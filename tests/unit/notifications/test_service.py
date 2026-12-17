@@ -1,14 +1,14 @@
-"""NotificationService enqueue contracts (Slice 1).
+"""NotificationService contracts for enqueue and due dispatch.
 
-Strict TDD: these tests define the enqueue contract before the production
-implementation exists. ``enqueue`` only persists notification work; it does not
-render once per channel, send messages, call observers/providers, or commit the
-caller's SQLAlchemy session.
+Strict TDD: ``enqueue`` persists notification work only; it must not send
+messages, call observers/providers, or commit the caller's session.
+``dispatch_due`` is a separate delivery operation that resolves recipient
+contacts through the injected directory and calls the channel observers.
 """
 
 import inspect
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -20,8 +20,10 @@ from app.notifications.models import Notification, NotificationStatus
 from app.notifications.observers import (
     DeliveryRequest,
     DeliveryResult,
+    EmailObserver,
     NotificationChannel,
     PushObserver,
+    Recipient,
     SmsObserver,
 )
 from app.notifications.service import NotificationService
@@ -44,13 +46,30 @@ class RecordingRenderer:
 class RecordingObserver:
     """Observer that records delivery attempts without sending anything."""
 
-    def __init__(self, channel: NotificationChannel) -> None:
+    def __init__(
+        self,
+        channel: NotificationChannel,
+        result: DeliveryResult | None = None,
+    ) -> None:
         self.channel = channel
+        self._result = result if result is not None else DeliveryResult(delivered=True)
         self.deliveries: list[DeliveryRequest] = []
 
     def deliver(self, request: DeliveryRequest) -> DeliveryResult:
         self.deliveries.append(request)
-        return DeliveryResult(delivered=True)
+        return self._result
+
+
+class FakeRecipientDirectory:
+    """Read-only recipient directory fake keyed by account ID."""
+
+    def __init__(self, recipients: dict[UUID, Recipient] | None = None) -> None:
+        self.recipients = recipients if recipients is not None else {}
+        self.calls: list[tuple[Session, UUID]] = []
+
+    def lookup(self, session: Session, account_id: UUID) -> Recipient | None:
+        self.calls.append((session, account_id))
+        return self.recipients.get(account_id)
 
 
 class FakeProvider:
@@ -125,10 +144,14 @@ def _notice(
     )
 
 
+NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
+
+
 def _service(
     *,
     renderer: RecordingRenderer | None = None,
     observers: list | None = None,
+    recipient_directory: FakeRecipientDirectory | None = None,
     clock=None,
 ) -> NotificationService:
     kwargs = {"clock": clock} if clock is not None else {}
@@ -142,12 +165,51 @@ def _service(
                 RecordingObserver(NotificationChannel.PUSH),
             ]
         ),
+        recipient_directory=(
+            recipient_directory if recipient_directory is not None else FakeRecipientDirectory()
+        ),
         **kwargs,
     )
 
 
 def _rows(session: Session) -> list[Notification]:
     return list(session.scalars(select(Notification)))
+
+
+def _seed_notification(
+    session: Session,
+    *,
+    notice_id: UUID | None = None,
+    reference: UUID | None = None,
+    recipient_account_id: UUID | None = None,
+    channel: NotificationChannel = NotificationChannel.SMS,
+    content: str = "Stored notification content",
+    status: NotificationStatus = NotificationStatus.PENDING,
+    next_retry_at: datetime | None = NOW,
+    attempt_count: int = 0,
+    last_attempt_at: datetime | None = None,
+    last_error: str | None = None,
+) -> Notification:
+    row = Notification(
+        id=uuid4(),
+        notice_id=notice_id if notice_id is not None else uuid4(),
+        reference=reference if reference is not None else uuid4(),
+        recipient_account_id=(
+            recipient_account_id if recipient_account_id is not None else uuid4()
+        ),
+        channel=channel,
+        template_code="payment.completed",
+        content=content,
+        status=status,
+        attempt_count=attempt_count,
+        last_attempt_at=last_attempt_at,
+        next_retry_at=next_retry_at,
+        last_error=last_error,
+        created_at=NOW,
+    )
+    session.add(row)
+    session.flush()
+    return row
 
 
 def test_service_exposes_enqueue_signature_matching_notification_port():
@@ -274,6 +336,7 @@ def test_enqueue_does_not_call_providers(db_session):
     service = NotificationService(
         renderer=RecordingRenderer(),
         observers=[SmsObserver(sms_provider), PushObserver(push_provider)],
+        recipient_directory=FakeRecipientDirectory(),
     )
 
     service.enqueue(db_session, _notice())
@@ -310,7 +373,11 @@ def test_enqueue_does_not_rollback_or_close_supplied_session(db_session, monkeyp
 @pytest.mark.parametrize("observers", [[], (), iter(())])
 def test_service_rejects_empty_observer_collection(observers):
     with pytest.raises(ValueError, match=r"(?i)at least one observer"):
-        NotificationService(renderer=RecordingRenderer(), observers=observers)
+        NotificationService(
+            renderer=RecordingRenderer(),
+            observers=observers,
+            recipient_directory=FakeRecipientDirectory(),
+        )
 
 
 @pytest.mark.parametrize(
@@ -432,3 +499,420 @@ def test_enqueue_rejects_naive_clock_timestamp():
         service.enqueue(session, _notice())
 
     assert session.executed == []
+
+
+def test_dispatch_due_selects_only_pending_notifications_due_at_or_before_now(db_session):
+    due_earlier = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW - timedelta(minutes=1),
+    )
+    due_now = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            due_earlier.recipient_account_id: Recipient(
+                account_id=due_earlier.recipient_account_id,
+                phone_number="01000000001",
+            ),
+            due_now.recipient_account_id: Recipient(
+                account_id=due_now.recipient_account_id,
+                phone_number="01000000002",
+            ),
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert len(observer.deliveries) == 2
+    for row in (due_earlier, due_now):
+        db_session.refresh(row)
+        assert row.status == NotificationStatus.SENT
+
+
+def test_dispatch_due_does_not_dispatch_future_notifications(db_session):
+    future = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW + timedelta(seconds=1),
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            future.recipient_account_id: Recipient(
+                account_id=future.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert observer.deliveries == []
+    db_session.refresh(future)
+    assert future.status == NotificationStatus.PENDING
+    assert future.attempt_count == 0
+
+
+@pytest.mark.parametrize("status", [NotificationStatus.SENT, NotificationStatus.UNDELIVERED])
+def test_dispatch_due_does_not_dispatch_sent_or_undelivered_notifications(db_session, status):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        status=status,
+        next_retry_at=NOW - timedelta(minutes=1),
+        attempt_count=1,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert observer.deliveries == []
+    db_session.refresh(row)
+    assert row.status == status
+    assert row.attempt_count == 1
+
+
+def test_dispatch_due_respects_batch_limit(db_session):
+    rows = [
+        _seed_notification(
+            db_session,
+            channel=NotificationChannel.SMS,
+            next_retry_at=NOW - timedelta(minutes=1),
+        )
+        for _ in range(3)
+    ]
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+            for row in rows
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW, limit=2)
+
+    assert len(observer.deliveries) == 2
+    statuses = []
+    for row in rows:
+        db_session.refresh(row)
+        statuses.append(row.status)
+    assert statuses.count(NotificationStatus.SENT) == 2
+    assert statuses.count(NotificationStatus.PENDING) == 1
+
+
+def test_dispatch_due_calls_recipient_directory_with_session_and_account_id(db_session):
+    account_id = uuid4()
+    _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert directory.calls == [(db_session, account_id)]
+
+
+def test_dispatch_due_selects_observer_by_notification_channel(db_session):
+    account_id = uuid4()
+    notice_id = uuid4()
+    reference = uuid4()
+    sms_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        recipient_account_id=account_id,
+        channel=NotificationChannel.SMS,
+        content="sms content",
+        next_retry_at=NOW,
+    )
+    push_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        recipient_account_id=account_id,
+        channel=NotificationChannel.PUSH,
+        content="push content",
+        next_retry_at=NOW,
+    )
+    email_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        recipient_account_id=account_id,
+        channel=NotificationChannel.EMAIL,
+        content="email content",
+        next_retry_at=NOW,
+    )
+    sms_observer = RecordingObserver(NotificationChannel.SMS)
+    push_observer = RecordingObserver(NotificationChannel.PUSH)
+    email_observer = RecordingObserver(NotificationChannel.EMAIL)
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number="01000000001",
+                email="customer@example.test",
+            )
+        }
+    )
+    service = _service(
+        observers=[sms_observer, push_observer, email_observer],
+        recipient_directory=directory,
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert [request.content for request in sms_observer.deliveries] == ["sms content"]
+    assert [request.content for request in push_observer.deliveries] == ["push content"]
+    assert [request.content for request in email_observer.deliveries] == ["email content"]
+    for row in (sms_row, push_row, email_row):
+        db_session.refresh(row)
+        assert row.status == NotificationStatus.SENT
+
+
+def test_dispatch_due_builds_delivery_request_with_recipient_and_stored_content(db_session):
+    account_id = uuid4()
+    recipient = Recipient(
+        account_id=account_id,
+        phone_number="01000000001",
+        email="customer@example.test",
+    )
+    _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        content="Your payment PL-1 was successful.",
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory({account_id: recipient})
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert observer.deliveries == [
+        DeliveryRequest(
+            content="Your payment PL-1 was successful.",
+            recipient=recipient,
+        )
+    ]
+
+
+def test_dispatch_due_marks_successful_delivery_sent_and_records_attempt_metadata(db_session):
+    earlier = NOW - timedelta(minutes=5)
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+        attempt_count=1,
+        last_attempt_at=earlier,
+        last_error="previous error",
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.SENT
+    assert row.attempt_count == 2
+    assert row.last_attempt_at is not None
+    assert row.last_attempt_at.replace(tzinfo=UTC) == NOW
+    assert row.last_error is None
+    assert row.next_retry_at is None
+
+
+def test_dispatch_due_failed_channel_does_not_block_other_channels(db_session):
+    account_id = uuid4()
+    failed_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    successful_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.PUSH,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    sms_observer = RecordingObserver(
+        NotificationChannel.SMS,
+        result=DeliveryResult(delivered=False, error="RuntimeError: sms down"),
+    )
+    push_observer = RecordingObserver(NotificationChannel.PUSH)
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(
+        observers=[sms_observer, push_observer],
+        recipient_directory=directory,
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert len(sms_observer.deliveries) == 1
+    assert len(push_observer.deliveries) == 1
+    db_session.refresh(failed_row)
+    db_session.refresh(successful_row)
+    assert failed_row.status == NotificationStatus.PENDING
+    assert failed_row.attempt_count == 1
+    assert failed_row.last_attempt_at is not None
+    assert failed_row.last_attempt_at.replace(tzinfo=UTC) == NOW
+    assert failed_row.last_error == "RuntimeError: sms down"
+    assert successful_row.status == NotificationStatus.SENT
+
+
+def test_dispatch_due_missing_account_uses_account_id_fallback_safely(db_session):
+    account_id = uuid4()
+    notice_id = uuid4()
+    reference = uuid4()
+    sms_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        recipient_account_id=account_id,
+        channel=NotificationChannel.SMS,
+        content="Stored content",
+        next_retry_at=NOW,
+    )
+    push_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        recipient_account_id=account_id,
+        channel=NotificationChannel.PUSH,
+        content="Stored content",
+        next_retry_at=NOW,
+    )
+    sms_provider = FakeProvider()
+    push_provider = FakeProvider()
+    service = _service(
+        observers=[SmsObserver(sms_provider), PushObserver(push_provider)],
+        recipient_directory=FakeRecipientDirectory(),
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert sms_provider.calls == []
+    assert push_provider.calls == [(account_id, "Stored content")]
+    db_session.refresh(sms_row)
+    db_session.refresh(push_row)
+    assert sms_row.status == NotificationStatus.PENDING
+    assert sms_row.attempt_count == 1
+    assert sms_row.last_error is not None
+    assert "phone" in sms_row.last_error.lower()
+    assert push_row.status == NotificationStatus.SENT
+
+
+def test_dispatch_due_missing_email_fails_safely_without_provider_call(db_session):
+    account_id = uuid4()
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.EMAIL,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    email_provider = FakeProvider()
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number="01000000001",
+                email=None,
+            )
+        }
+    )
+    service = _service(
+        observers=[EmailObserver(email_provider)],
+        recipient_directory=directory,
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert email_provider.calls == []
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 1
+    assert row.last_error is not None
+    assert "email" in row.last_error.lower()
+
+
+def test_enqueue_does_not_call_provider_but_dispatch_due_does(db_session):
+    account_id = uuid4()
+    phone_number = "01000000001"
+    provider = FakeProvider()
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number=phone_number,
+            )
+        }
+    )
+    service = _service(
+        renderer=RecordingRenderer(content="Rendered message"),
+        observers=[SmsObserver(provider)],
+        recipient_directory=directory,
+        clock=lambda: NOW,
+    )
+    notice = PaymentNotice(
+        id=uuid4(),
+        reference=uuid4(),
+        recipient=account_id,
+        kind="payment.completed",
+        reason="biller confirmed",
+    )
+
+    service.enqueue(db_session, notice)
+
+    assert provider.calls == []
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert provider.calls == [(phone_number, "Rendered message")]
