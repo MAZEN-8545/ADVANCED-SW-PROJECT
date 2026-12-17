@@ -86,6 +86,36 @@ class NotificationService:
         )
         session.execute(statement)
 
+    def history(self, session: Session, reference: UUID) -> list[dict]:
+        """Return one aggregated delivery-history entry per notice for a payment."""
+        rows = session.scalars(
+            select(Notification)
+            .where(Notification.reference == reference)
+            .order_by(Notification.notice_id, Notification.channel)
+        ).all()
+        entries: dict[UUID, dict] = {}
+        for row in rows:
+            entry = entries.setdefault(
+                row.notice_id,
+                {
+                    "id": str(row.notice_id),
+                    "kind": row.template_code,
+                    "channels": [],
+                },
+            )
+            entry["channels"].append(
+                {
+                    "channel": row.channel.value,
+                    "status": row.status.value,
+                    "attempts": row.attempt_count,
+                    "last_attempt_at": (
+                        row.last_attempt_at.isoformat() if row.last_attempt_at is not None else None
+                    ),
+                    "last_error": row.last_error,
+                }
+            )
+        return list(entries.values())
+
     def dispatch_due(
         self,
         session: Session,
