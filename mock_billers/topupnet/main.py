@@ -10,11 +10,11 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 logger = logging.getLogger(__name__)
-
 CallbackSender = Callable[[str, dict], Awaitable[None]]
 
 
 async def send_callback(url: str, body: dict) -> None:
+    """POST a callback payload to PayLink."""
     async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.post(url, json=body)
         response.raise_for_status()
@@ -28,42 +28,36 @@ def create_app(
     """Create an isolated TopUpNet mock application."""
     app = FastAPI()
     sender = callback_sender or send_callback
-
     state = {
         "recharges": {},
-        "next_reference": 8001,
+        "next_ref": 8001,
         "mode": "normal",
         "value": None,
+        "callback_delay": callback_delay,
+        "slow_delay": slow_delay,
     }
+    defaults = (callback_delay, slow_delay)
 
-    def error(reference, status, code, message):
+    def error(reference: str | None, status: int, code: str, message: str) -> JSONResponse:
         return JSONResponse(
             status_code=status,
-            content={
-                "paylink_reference": reference,
-                "error": {"code": code, "message": message},
-            },
+            content={"paylink_reference": reference, "error": {"code": code, "message": message}},
         )
 
     async def deliver_callback(url: str, body: dict, count: int) -> None:
-        await asyncio.sleep(callback_delay)
-
+        await asyncio.sleep(state["callback_delay"])
         for _ in range(count):
             try:
                 await sender(url, body.copy())
             except Exception:
-                logger.exception(
-                    "TopUpNet callback delivery failed: %s",
-                    body["paylink_reference"],
-                )
+                logger.exception("TopUpNet callback delivery failed: %s", body["paylink_reference"])
 
     @app.post("/v1/recharges")
-    async def create_recharge(request: Request):
+    async def create_recharge(request: Request) -> JSONResponse:
         try:
             data = await request.json()
         except Exception:
             return error(None, 400, "INVALID_REQUEST", "Invalid JSON body.")
-
         if not isinstance(data, dict):
             return error(None, 400, "INVALID_REQUEST", "Invalid JSON body.")
 
@@ -75,15 +69,8 @@ def create_app(
 
         if not isinstance(reference, str) or not reference:
             return error(reference, 400, "INVALID_REQUEST", "Invalid reference.")
-
         if not isinstance(phone, str) or not re.fullmatch(r"01\d{9}", phone):
-            return error(
-                reference,
-                400,
-                "INVALID_PHONE",
-                "The supplied phone number is invalid.",
-            )
-
+            return error(reference, 400, "INVALID_PHONE", "The supplied phone number is invalid.")
         if not isinstance(amount, str) or not re.fullmatch(r"\d+\.\d{2}", amount):
             return error(
                 reference,
@@ -91,30 +78,20 @@ def create_app(
                 "INVALID_AMOUNT",
                 "Amount must be a positive decimal string with two places.",
             )
-
         try:
-            parsed_amount = Decimal(amount)
+            parsed = Decimal(amount)
         except InvalidOperation:
-            parsed_amount = Decimal("0")
-
-        if not parsed_amount.is_finite() or parsed_amount <= 0:
-            return error(
-                reference,
-                422,
-                "INVALID_AMOUNT",
-                "Amount must be greater than zero.",
-            )
-
+            parsed = Decimal("0")
+        if not parsed.is_finite() or parsed <= 0:
+            return error(reference, 422, "INVALID_AMOUNT", "Amount must be greater than zero.")
         if currency != "EGP":
             return error(reference, 400, "INVALID_REQUEST", "Unsupported currency.")
-
         if not isinstance(callback_url, str) or not callback_url:
             return error(reference, 400, "INVALID_REQUEST", "Invalid callback URL.")
 
-        # Return the original acceptance for duplicate references.
+        # Return the original acceptance for duplicate references; schedule no second callback.
         if reference in state["recharges"]:
             return JSONResponse(state["recharges"][reference])
-
         # Refusals are not recorded as accepted recharges.
         if state["mode"] == "refuse":
             return error(
@@ -124,20 +101,18 @@ def create_app(
                 "TopUpNet cannot accept the recharge right now.",
             )
 
-        biller_reference = f"TOP-{state['next_reference']}"
-        state["next_reference"] += 1
-
+        biller_reference = f"TOP-{state['next_ref']}"
+        state["next_ref"] += 1
         acceptance = {
             "paylink_reference": reference,
             "biller_reference": biller_reference,
             "status": "ACCEPTED",
             "message": "Recharge request accepted.",
         }
-
         # Record the recharge before scheduling or delaying anything.
         state["recharges"][reference] = acceptance
 
-        # This phone number is configured to produce a failed callback.
+        # Phone 01000000002 is a deterministic failure case for callback testing.
         if phone == "01000000002":
             callback = {
                 "paylink_reference": reference,
@@ -154,55 +129,47 @@ def create_app(
                 "completed_at": datetime.now(UTC).isoformat(),
             }
 
-        callback_count = state["value"] if state["mode"] == "duplicate_callback" else 1
-
-        asyncio.create_task(deliver_callback(callback_url, callback, callback_count))
-
+        count = state["value"] if state["mode"] == "duplicate_callback" else 1
+        asyncio.create_task(deliver_callback(callback_url, callback, count))
         if state["mode"] == "silent":
             await asyncio.Event().wait()
-
         if state["mode"] == "slow":
-            await asyncio.sleep(slow_delay)
-
+            await asyncio.sleep(state["slow_delay"])
         return JSONResponse(acceptance)
 
     @app.post("/control/mode")
-    async def set_mode(request: Request):
-        if "application/json" not in request.headers.get("content-type", ""):
-            return error(None, 400, "INVALID_MODE", "Expected JSON control body.")
-
+    async def set_mode(request: Request) -> JSONResponse:
         try:
             data = await request.json()
         except Exception:
             return error(None, 400, "INVALID_MODE", "Invalid JSON control body.")
-
         if not isinstance(data, dict):
             return error(None, 400, "INVALID_MODE", "Invalid control body.")
-
-        mode = data.get("mode")
-        value = data.get("value")
-
-        if mode == "normal" and "value" not in data:
-            state.update(mode="normal", value=None)
-        elif mode == "slow" and type(value) is int and value == 12000:
-            state.update(mode="slow", value=value)
-        elif mode == "refuse" and value == "SERVICE_UNAVAILABLE":
-            state.update(mode="refuse", value=value)
-        elif mode == "silent" and "value" not in data:
-            state.update(mode="silent", value=None)
-        elif mode == "duplicate_callback" and type(value) is int and value == 2:
-            state.update(mode="duplicate_callback", value=value)
-        else:
+        mode, value = data.get("mode"), data.get("value")
+        valid = (
+            (mode == "normal" and "value" not in data)
+            or (mode == "slow" and type(value) is int and value == 12000)
+            or (mode == "refuse" and value == "SERVICE_UNAVAILABLE")
+            or (mode == "silent" and "value" not in data)
+            or (mode == "duplicate_callback" and type(value) is int and value == 2)
+        )
+        if not valid:
             return error(None, 400, "INVALID_MODE", "Unsupported mode or value.")
-
-        return {"mode": state["mode"], "value": state["value"]}
+        state["mode"], state["value"] = mode, (None if mode in {"normal", "silent"} else value)
+        return JSONResponse({"mode": state["mode"], "value": state["value"]})
 
     @app.post("/control/reset")
-    async def reset():
-        state.update(mode="normal", value=None)
-        return {"message": "TopUpNet mock reset."}
+    async def reset() -> JSONResponse:
+        # Reset clears modes and restores default delays, not recorded recharges.
+        state.update(mode="normal", value=None, callback_delay=defaults[0], slow_delay=defaults[1])
+        return JSONResponse({"message": "TopUpNet mock reset."})
 
     return app
 
 
 app = create_app()
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host="0.0.0.0", port=9003)

@@ -1,7 +1,7 @@
 # PayLink local stack: API + PostgreSQL. Mock billers are added in Phase 2.
 services:
   db:
-    image: postgres:16
+    image: postgres:16-bookworm
     environment:
       POSTGRES_USER: paylink
       POSTGRES_PASSWORD: paylink_dev_only
