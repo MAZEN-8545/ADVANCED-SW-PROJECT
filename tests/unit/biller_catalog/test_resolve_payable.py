@@ -105,7 +105,7 @@ def test_resolve_payable_marks_customer_provided_amounts(db_session):
         name="TopUpNet",
         category=BillerCategory.MOBILE,
     )
-    _service(
+    service = _service(
         db_session,
         biller,
         public_id="topupnet-mobile",
@@ -113,6 +113,7 @@ def test_resolve_payable_marks_customer_provided_amounts(db_session):
         identifier_field="phone_number",
         customer_sets_amount=True,
     )
+    _field(db_session, service, name="phone_number", label="Phone number")
 
     payable = _payable(db_session, public_id="topupnet-mobile", phone_number="01000000000")
 
@@ -142,13 +143,14 @@ def test_resolve_payable_uses_the_correct_biller_code(db_session):
         category=BillerCategory.WATER,
     )
     _service(db_session, first, public_id="electroco-prepaid")
-    _service(
+    water_service = _service(
         db_session,
         second,
         public_id="aquaco-water",
         name="Water bill",
         identifier_field="account_number",
     )
+    _field(db_session, water_service, name="account_number", label="Account number")
 
     payable = _payable(db_session, public_id="aquaco-water", account_number="A-1")
 

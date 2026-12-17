@@ -1,11 +1,18 @@
 """Pydantic request and response schemas for Accounts & Wallet HTTP APIs."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 from app.accounts_wallet.models import (
     AccountKind,
@@ -48,6 +55,21 @@ class AgentCreate(BaseModel):
     ]
 
 
+VerificationOutcome = Literal["approved", "rejected"]
+
+
+class VerificationRequestCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    simulated_outcome: VerificationOutcome
+
+
+class VerificationUpgradeResponse(BaseModel):
+    outcome: VerificationOutcome
+    verification_level: VerificationLevel
+    reason: str | None
+
+
 class AccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -57,7 +79,34 @@ class AccountResponse(BaseModel):
     phone_number: str | None
     email: str | None
     status: AccountStatus
+    block_reason: str | None
+    blocked_until: AwareDatetime | None
     verification_level: VerificationLevel | None
+
+
+class AccountBlockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    blocked_until: datetime | None = None
+
+    @field_validator("blocked_until")
+    @classmethod
+    def _require_aware_expiry(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("blocked_until must include a timezone")
+        return value.astimezone(UTC)
+
+
+class AccountStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    status: AccountStatus
+    block_reason: str | None
+    blocked_until: datetime | None
 
 
 class AgentResponse(AccountResponse):

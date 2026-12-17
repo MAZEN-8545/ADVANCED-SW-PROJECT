@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.accounts_wallet import models  # noqa: F401  (register wallet tables)
-from app.accounts_wallet.models import AccountStatus, LedgerEntry, LedgerEntryType
+from app.accounts_wallet.models import Account, AccountStatus, LedgerEntry, LedgerEntryType
 from app.accounts_wallet.service import register_customer
 from app.main import create_app
 from app.payment_processing.contracts import Principal
@@ -65,6 +65,31 @@ def _authenticate(auth, token: str, account_id, role: str = "customer") -> str:
 
 def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _seed_account_with_block(
+    testing_session,
+    auth,
+    *,
+    phone: str,
+    reason: str,
+    blocked_until: datetime | None,
+):
+    with testing_session() as session:
+        account, _wallet = _register(session, phone, "Blocked Read Customer")
+        account.status = AccountStatus.BLOCKED
+        account.block_reason = reason
+        account.blocked_until = blocked_until
+        session.commit()
+        account_id = account.id
+    token = _authenticate(auth, f"token-{phone}", account_id)
+    return account_id, token
 
 
 def _seed_entry(
@@ -199,6 +224,59 @@ def test_get_account_by_id_rejects_malformed_id(api_env):
     response = client.get("/accounts/not-a-uuid", headers=_headers("token-support"))
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("block_state", "expected_status"),
+    [
+        ("permanent", "BLOCKED"),
+        ("active-temporary", "BLOCKED"),
+        ("expired-temporary", "ACTIVE"),
+    ],
+)
+def test_account_reads_project_effective_status_and_block_metadata(
+    api_env, block_state, expected_status
+):
+    client, testing_session, auth = api_env
+    now = datetime.now(UTC)
+    if block_state == "permanent":
+        blocked_until = None
+    elif block_state == "active-temporary":
+        blocked_until = now + timedelta(minutes=10)
+    else:
+        blocked_until = now - timedelta(minutes=10)
+    reason = f"{block_state} block reason"
+    account_id, token = _seed_account_with_block(
+        testing_session,
+        auth,
+        phone="01000000210",
+        reason=reason,
+        blocked_until=blocked_until,
+    )
+
+    for endpoint in ("/accounts/me", f"/accounts/{account_id}"):
+        response = client.get(endpoint, headers=_headers(token))
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["id"] == str(account_id)
+        assert body["status"] == expected_status
+        assert body["block_reason"] == reason
+        if blocked_until is None:
+            assert body["blocked_until"] is None
+        else:
+            returned_until = datetime.fromisoformat(body["blocked_until"].replace("Z", "+00:00"))
+            assert _as_utc(returned_until) == _as_utc(blocked_until)
+
+    with testing_session() as session:
+        stored = session.get(Account, account_id)
+        assert stored is not None
+        assert stored.status is AccountStatus.BLOCKED
+        assert stored.block_reason == reason
+        if blocked_until is None:
+            assert stored.blocked_until is None
+        else:
+            assert _as_utc(stored.blocked_until) == _as_utc(blocked_until)
 
 
 def test_wallet_balance_returns_ledger_derived_available_and_held(api_env):

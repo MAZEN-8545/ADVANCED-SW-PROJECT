@@ -62,7 +62,7 @@ class InvalidServiceNameError(CatalogError):
 
 
 class InvalidServiceIdentifierFieldError(CatalogError):
-    """The identifier field is missing or outside the accepted length."""
+    """The identifier field configuration does not name a required input field."""
 
 
 class InvalidServiceAmountError(CatalogError):

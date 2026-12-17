@@ -322,7 +322,15 @@ def test_invalid_service_amounts_return_422(api_env, payload, detail):
 def test_admin_can_update_a_service(api_env):
     client, testing_session, auth = api_env
     with testing_session() as session:
-        seed_catalog(session)
+        seeded = seed_catalog(session)
+        seed_field(
+            session,
+            seeded["service"],
+            name="account_number",
+            label="Account number",
+            display_order=2,
+        )
+        session.commit()
 
     response = client.patch(
         "/catalog/services/electroco-prepaid",
@@ -432,13 +440,21 @@ def test_admin_can_update_an_input_field(api_env):
     client, testing_session, auth = api_env
     with testing_session() as session:
         seeded = seed_catalog(session)
-    field_id = seeded["field_id"]
+        field = seed_field(
+            session,
+            seeded["service"],
+            name="account_number",
+            label="Account number",
+            display_order=2,
+        )
+        field_id = field.id
+        session.commit()
 
     response = client.patch(
         f"/catalog/input-fields/{field_id}",
         json={
-            "name": "account_number",
-            "label": "Account number",
+            "name": "phone_number",
+            "label": "Phone number",
             "display_order": 3,
             "is_required": False,
             "validation_pattern": r"^\d{6}$",
@@ -449,8 +465,8 @@ def test_admin_can_update_an_input_field(api_env):
     assert response.status_code == 200
     body = response.json()
     assert body["id"] == str(field_id)
-    assert body["name"] == "account_number"
-    assert body["label"] == "Account number"
+    assert body["name"] == "phone_number"
+    assert body["label"] == "Phone number"
     assert body["display_order"] == 3
     assert body["is_required"] is False
     assert body["validation_pattern"] == r"^\d{6}$"
@@ -477,13 +493,20 @@ def test_update_input_field_duplicate_name_returns_409(api_env):
     with testing_session() as session:
         seeded = seed_catalog(session)
         service = seeded["service"]
-        seed_field(session, service, name="account_number", label="Account number")
+        field = seed_field(session, service, name="account_number", label="Account number")
+        seed_field(
+            session,
+            service,
+            name="phone_number",
+            label="Phone number",
+            display_order=3,
+        )
+        field_id = field.id
         session.commit()
-    field_id = seeded["field_id"]
 
     response = client.patch(
         f"/catalog/input-fields/{field_id}",
-        json={"name": "account_number"},
+        json={"name": "phone_number"},
         headers=_admin_headers(auth),
     )
 
@@ -507,8 +530,11 @@ def test_update_unknown_input_field_returns_404(api_env):
 def test_admin_can_remove_an_input_field(api_env):
     client, testing_session, auth = api_env
     with testing_session() as session:
-        seeded = seed_catalog(session)
-    field_id = seeded["field_id"]
+        biller = seed_biller(session)
+        service = seed_service(session, biller, identifier_field="account_number")
+        field = seed_field(session, service, name="meter_number", label="Meter number")
+        field_id = field.id
+        session.commit()
 
     response = client.delete(
         f"/catalog/input-fields/{field_id}",

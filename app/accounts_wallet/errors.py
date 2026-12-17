@@ -17,6 +17,30 @@ class AccountBlockedError(WalletError):
     """The account may view money but cannot start new money-in operations (A24)."""
 
 
+class AccountAlreadyBlockedError(WalletError):
+    """The account is already effectively blocked."""
+
+
+class AccountNotBlockedError(WalletError):
+    """The account is not currently blocked."""
+
+
+class InvalidBlockReasonError(WalletError):
+    """The block reason is missing, blank or longer than the column allows."""
+
+
+class InvalidBlockedUntilError(WalletError):
+    """The temporary block expiry is missing a timezone or is not in the future."""
+
+
+class CustomerOnlyError(WalletError):
+    """Only customer accounts may use the customer-only operation."""
+
+
+class InvalidVerificationOutcomeError(WalletError):
+    """The simulated verification outcome is not approved or rejected."""
+
+
 class InvalidIdempotencyKeyError(WalletError):
     """The idempotency key is missing or outside the accepted length."""
 

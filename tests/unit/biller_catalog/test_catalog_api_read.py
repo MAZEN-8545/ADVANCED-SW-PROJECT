@@ -27,6 +27,7 @@ def test_public_can_list_active_billers_with_services_and_input_fields(api_env):
                 {
                     "public_id": "electroco-prepaid",
                     "name": "Prepaid electricity",
+                    "identifier_field": "meter_number",
                     "min_amount": "5.00",
                     "max_amount": "10000.00",
                     "customer_sets_amount": False,
@@ -49,7 +50,8 @@ def test_inactive_billers_and_services_are_not_listed(api_env):
     client, testing_session, _ = api_env
     with testing_session() as session:
         visible = seed_biller(session, code="VISIBLE", name="Visible")
-        seed_service(session, visible, public_id="visible-active")
+        visible_service = seed_service(session, visible, public_id="visible-active")
+        seed_field(session, visible_service)
         seed_service(session, visible, public_id="visible-disabled", active=False)
 
         hidden = seed_biller(session, code="HIDDEN", name="Hidden", active=False)
@@ -88,8 +90,14 @@ def test_list_ordering_is_deterministic(api_env):
             category=BillerCategory.MOBILE,
             active=True,
         )
-        seed_service(session, zulu, public_id="z-service")
-        service = seed_service(session, alpha, public_id="a-service")
+        zulu_service = seed_service(session, zulu, public_id="z-service")
+        seed_field(session, zulu_service)
+        service = seed_service(
+            session,
+            alpha,
+            public_id="a-service",
+            identifier_field="alpha",
+        )
         seed_field(session, service, name="beta", display_order=2)
         seed_field(session, service, name="zeta", display_order=1)
         seed_field(session, service, name="alpha", display_order=1)
@@ -110,12 +118,13 @@ def test_amounts_are_exact_decimal_strings(api_env):
     client, testing_session, _ = api_env
     with testing_session() as session:
         biller = seed_biller(session)
-        seed_service(
+        service = seed_service(
             session,
             biller,
             min_amount=Decimal("5.50"),
             max_amount=Decimal("999.99"),
         )
+        seed_field(session, service)
         session.commit()
 
     service = client.get("/catalog/billers").json()[0]["services"][0]

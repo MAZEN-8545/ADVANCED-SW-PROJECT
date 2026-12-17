@@ -126,17 +126,20 @@ class Account(Base):
     shop_address: Mapped[str | None] = mapped_column(String(200))
 
     def is_blocked_at(self, at: datetime) -> bool:
-        """A24: permanent support blocks and temporary fraud blocks both reject money-in."""
-        if self.status is AccountStatus.BLOCKED:
-            return True
-        if self.blocked_until is None:
-            return False
-        until = self.blocked_until
-        if until.tzinfo is None:
-            until = until.replace(tzinfo=UTC)
-        if at.tzinfo is None:
-            at = at.replace(tzinfo=UTC)
-        return until > at
+        """A24: permanent support blocks and temporary fraud blocks both reject money-in.
+
+        A block with ``blocked_until`` is temporary: it restricts operations only until
+        that instant, even while the stored status remains ``BLOCKED``. A block with no
+        expiry is permanent until an explicit unblock changes the status.
+        """
+        if self.blocked_until is not None:
+            until = self.blocked_until
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=UTC)
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=UTC)
+            return until > at
+        return self.status is AccountStatus.BLOCKED
 
 
 class Customer(Account):

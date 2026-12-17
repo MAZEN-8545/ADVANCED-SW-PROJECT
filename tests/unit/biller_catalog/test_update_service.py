@@ -93,10 +93,13 @@ def test_update_service_rejects_invalid_names(db_session, name):
 
 def test_update_service_changes_the_identifier_field(db_session):
     service = _create(db_session)
-
-    updated = CatalogService(db_session).update_service(
-        service.id, identifier_field="account_number"
+    catalog = CatalogService(db_session)
+    catalog.add_input_field(service.id, name="meter_number", label="Meter number")
+    catalog.add_input_field(
+        service.id, name="account_number", label="Account number", display_order=2
     )
+
+    updated = catalog.update_service(service.id, identifier_field="account_number")
 
     assert updated.identifier_field == "account_number"
     assert _stored(db_session, service.id).identifier_field == "account_number"
@@ -104,8 +107,10 @@ def test_update_service_changes_the_identifier_field(db_session):
 
 def test_update_service_strips_identifier_field_whitespace(db_session):
     service = _create(db_session)
+    catalog = CatalogService(db_session)
+    catalog.add_input_field(service.id, name="account_number", label="Account number")
 
-    CatalogService(db_session).update_service(service.id, identifier_field="  account_number  ")
+    catalog.update_service(service.id, identifier_field="  account_number  ")
     db_session.expire_all()
 
     assert db_session.get(BillerService, service.id).identifier_field == "account_number"
@@ -114,10 +119,10 @@ def test_update_service_strips_identifier_field_whitespace(db_session):
 def test_update_service_accepts_an_identifier_field_at_the_length_limit(db_session):
     service = _create(db_session)
     identifier_field = "i" * 64
+    catalog = CatalogService(db_session)
+    catalog.add_input_field(service.id, name=identifier_field, label="Identifier")
 
-    updated = CatalogService(db_session).update_service(
-        service.id, identifier_field=identifier_field
-    )
+    updated = catalog.update_service(service.id, identifier_field=identifier_field)
 
     assert updated.identifier_field == identifier_field
 

@@ -16,8 +16,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountAlreadyBlockedError,
     AccountBlockedError,
+    AccountNotBlockedError,
     AccountNotFoundError,
+    CustomerOnlyError,
     DuplicateHoldError,
     HoldAmountMismatchError,
     HoldNotFoundError,
@@ -25,9 +28,12 @@ from app.accounts_wallet.errors import (
     IdempotencyConflictError,
     InsufficientFundsError,
     InvalidAmountError,
+    InvalidBlockedUntilError,
+    InvalidBlockReasonError,
     InvalidCardError,
     InvalidIdempotencyKeyError,
     InvalidReferenceError,
+    InvalidVerificationOutcomeError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
     WalletNotFoundError,
@@ -56,6 +62,13 @@ from app.shared.audit import record_audit
 class WalletBalances:
     available: Decimal
     held: Decimal
+
+
+@dataclass(frozen=True)
+class VerificationUpgradeResult:
+    outcome: str
+    account: Account
+    reason: str | None = None
 
 
 def register_customer(
@@ -178,8 +191,21 @@ def register_agent(
 
 
 def find_account(session: Session, account_id: uuid.UUID) -> Account:
-    """Return one account or raise the domain's not-found error."""
+    """Return one account without locking it or raise the domain's not-found error."""
     account = session.get(Account, account_id)
+    if account is None:
+        raise AccountNotFoundError("account not found")
+    return account
+
+
+def _lock_account(session: Session, account_id: uuid.UUID) -> Account:
+    """Fetch an account with a row lock until the caller ends its transaction."""
+    account = session.scalar(
+        select(Account)
+        .where(Account.id == account_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if account is None:
         raise AccountNotFoundError("account not found")
     return account
@@ -194,10 +220,19 @@ def block_account(
     actor_id: uuid.UUID | None = None,
     actor_role: str = "system",
 ) -> Account:
-    """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26)."""
-    account = find_account(session, account_id)
+    """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26).
+
+    A block with no ``blocked_until`` is permanent. A temporary block stops restricting
+    operations once the expiry passes. Blocking an already blocked account is rejected
+    without overwriting the active block or adding a second audit row.
+    """
+    reason = _block_reason(reason)
+    blocked_until = _blocked_until(blocked_until)
+    account = _lock_account(session, account_id)
+    if account.is_blocked_at(datetime.now(UTC)):
+        raise AccountAlreadyBlockedError("account is already blocked")
     account.status = AccountStatus.BLOCKED
-    account.block_reason = reason.strip()
+    account.block_reason = reason
     account.blocked_until = blocked_until
     session.flush()
     record_audit(
@@ -220,7 +255,9 @@ def unblock_account(
     actor_id: uuid.UUID | None = None,
     actor_role: str = "system",
 ) -> Account:
-    account = find_account(session, account_id)
+    account = _lock_account(session, account_id)
+    if not account.is_blocked_at(datetime.now(UTC)):
+        raise AccountNotBlockedError("account is not blocked")
     previous_reason = account.block_reason
     account.status = AccountStatus.ACTIVE
     account.block_reason = None
@@ -242,6 +279,64 @@ def ensure_account_can_top_up(account: Account, *, at: datetime | None = None) -
     """A24: blocked customers may read balances/history but not top up."""
     if account.is_blocked_at(at or datetime.now(UTC)):
         raise AccountBlockedError("account blocked")
+
+
+SIMULATED_VERIFICATION_OUTCOMES = frozenset({"approved", "rejected"})
+
+
+def request_verification_upgrade(
+    session: Session,
+    account_id: uuid.UUID,
+    *,
+    simulated_outcome: str,
+    actor_id: uuid.UUID | None = None,
+    actor_role: str = "customer",
+) -> VerificationUpgradeResult:
+    """Apply a simulated customer verification check (US-02 / FR-2 / A14).
+
+    Only customers may request the upgrade. A simulated approval moves BASIC to
+    VERIFIED and records one audit row in the caller's transaction; a rejection
+    leaves the account untouched. Already-verified customers receive an
+    idempotent approval result without another audit row. Daily-limit enforcement
+    stays in Fraud Checks and picks up the persisted level on the next payment.
+    """
+    if not isinstance(simulated_outcome, str) or simulated_outcome not in (
+        SIMULATED_VERIFICATION_OUTCOMES
+    ):
+        raise InvalidVerificationOutcomeError("invalid simulated verification outcome")
+
+    account = _lock_account(session, account_id)
+    if account.kind is not AccountKind.CUSTOMER:
+        raise CustomerOnlyError("only customers can request verification upgrades")
+
+    ensure_account_can_top_up(account)
+
+    if account.verification_level is VerificationLevel.VERIFIED:
+        return VerificationUpgradeResult(outcome="approved", account=account)
+
+    if simulated_outcome == "rejected":
+        return VerificationUpgradeResult(
+            outcome="rejected",
+            account=account,
+            reason="simulated verification was rejected",
+        )
+
+    previous_level = account.verification_level or VerificationLevel.BASIC
+    account.verification_level = VerificationLevel.VERIFIED
+    session.flush()
+    record_audit(
+        session,
+        actor_id=actor_id or account.id,
+        actor_role=actor_role,
+        action="ACCOUNT_VERIFICATION_UPGRADED",
+        object_type="account",
+        object_id=account.id,
+        details={
+            "previous_level": previous_level.value,
+            "new_level": VerificationLevel.VERIFIED.value,
+        },
+    )
+    return VerificationUpgradeResult(outcome="approved", account=account)
 
 
 class WalletService:
@@ -860,6 +955,30 @@ def _as_money(value: Decimal | int | float | None) -> Decimal:
     if isinstance(value, Decimal):
         return value
     return Decimal(str(value))
+
+
+def _block_reason(reason: str) -> str:
+    if not isinstance(reason, str):
+        raise InvalidBlockReasonError("block reason must not be empty")
+    trimmed = reason.strip()
+    if not trimmed:
+        raise InvalidBlockReasonError("block reason must not be empty")
+    if len(trimmed) > 200:
+        raise InvalidBlockReasonError("block reason must be at most 200 characters")
+    return trimmed
+
+
+def _blocked_until(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, datetime):
+        raise InvalidBlockedUntilError("blocked_until must be a datetime")
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise InvalidBlockedUntilError("blocked_until must include a timezone")
+    value = value.astimezone(UTC)
+    if value <= datetime.now(UTC):
+        raise InvalidBlockedUntilError("blocked_until must be in the future")
+    return value
 
 
 def _positive_amount(amount: Decimal) -> Decimal:
