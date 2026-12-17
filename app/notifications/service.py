@@ -15,7 +15,12 @@ from app.payment_processing.contracts import PaymentNotice
 
 from .directory import RecipientDirectory
 from .models import Notification, NotificationStatus
-from .observers import DeliveryRequest, NotificationObserver, Recipient
+from .observers import (
+    DeliveryRequest,
+    NotificationChannel,
+    NotificationObserver,
+    Recipient,
+)
 from .templates import TemplateContext, TemplateRenderer
 
 SUPPORTED_DIALECTS = frozenset({"postgresql", "sqlite"})
@@ -87,8 +92,15 @@ class NotificationService:
         now: datetime | None = None,
         limit: int = 20,
     ) -> None:
-        """Attempt delivery for due PENDING notifications in bounded batches."""
+        """Attempt delivery for due PENDING notifications in bounded batches.
+
+        Missing recipients and provider failures are expected outcomes represented
+        by ``None`` lookups and failed ``DeliveryResult`` values. Unexpected lookup,
+        observer, or database errors propagate to the caller.
+        """
         dispatch_time = self._resolve_now(now)
+        if limit <= 0:
+            raise ValueError("dispatch_due limit must be positive")
         rows = session.scalars(
             select(Notification)
             .where(
@@ -98,12 +110,14 @@ class NotificationService:
             .order_by(Notification.next_retry_at, Notification.id)
             .limit(limit)
         ).all()
+        dispatch_plan = [
+            (notification, self._observer_for(notification.channel)) for notification in rows
+        ]
 
-        for notification in rows:
+        for notification, observer in dispatch_plan:
             recipient = self._recipient_directory.lookup(session, notification.recipient_account_id)
             if recipient is None:
                 recipient = Recipient(account_id=notification.recipient_account_id)
-            observer = self._observers_by_channel[notification.channel]
             result = observer.deliver(
                 DeliveryRequest(content=notification.content, recipient=recipient)
             )
@@ -117,6 +131,12 @@ class NotificationService:
                 notification.last_error = result.error
 
         session.flush()
+
+    def _observer_for(self, channel: NotificationChannel) -> NotificationObserver:
+        observer = self._observers_by_channel.get(channel)
+        if observer is None:
+            raise ValueError(f"no observer configured for notification channel: {channel.value}")
+        return observer
 
     def _dialect(self, session: Session) -> str:
         dialect = session.get_bind().dialect.name

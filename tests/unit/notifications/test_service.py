@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -80,6 +81,45 @@ class FakeProvider:
 
     def send(self, target: object, message: str) -> None:
         self.calls.append((target, message))
+
+
+class ScriptedProvider:
+    """Provider that raises configured exceptions in call order."""
+
+    def __init__(self, outcomes: list[Exception | None]) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[tuple[object, str]] = []
+
+    def send(self, target: object, message: str) -> None:
+        self.calls.append((target, message))
+        outcome = self.outcomes.pop(0)
+        if outcome is not None:
+            raise outcome
+
+
+class FailingDirectory:
+    """Directory that raises a configured exception instead of returning a recipient."""
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+        self.calls: list[tuple[Session, UUID]] = []
+
+    def lookup(self, session: Session, account_id: UUID) -> Recipient | None:
+        self.calls.append((session, account_id))
+        raise self.error
+
+
+class ExplodingObserver:
+    """Observer whose deliver method raises an unexpected programming error."""
+
+    channel = NotificationChannel.SMS
+
+    def __init__(self) -> None:
+        self.deliveries: list[DeliveryRequest] = []
+
+    def deliver(self, request: DeliveryRequest) -> DeliveryResult:
+        self.deliveries.append(request)
+        raise RuntimeError("observer bug")
 
 
 class FakeDialect:
@@ -916,3 +956,158 @@ def test_enqueue_does_not_call_provider_but_dispatch_due_does(db_session):
     service.dispatch_due(db_session, now=NOW)
 
     assert provider.calls == [(phone_number, "Rendered message")]
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_dispatch_due_rejects_non_positive_limit(db_session, limit):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    with pytest.raises(ValueError, match=r"(?i)positive"):
+        service.dispatch_due(db_session, now=NOW, limit=limit)
+
+    assert observer.deliveries == []
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 0
+
+
+def test_dispatch_due_missing_observer_raises_value_error_before_any_delivery(db_session):
+    account_id = uuid4()
+    sms_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    push_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.PUSH,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    push_observer = RecordingObserver(NotificationChannel.PUSH)
+    directory = FakeRecipientDirectory(
+        {
+            account_id: Recipient(
+                account_id=account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[push_observer], recipient_directory=directory)
+
+    with pytest.raises(ValueError, match=r"(?i)no observer.*SMS"):
+        service.dispatch_due(db_session, now=NOW)
+
+    assert push_observer.deliveries == []
+    for row in (sms_row, push_row):
+        db_session.refresh(row)
+        assert row.status == NotificationStatus.PENDING
+        assert row.attempt_count == 0
+
+
+def test_dispatch_due_continues_batch_after_provider_exception(db_session):
+    account_id = uuid4()
+    phone_number = "01000000001"
+    failing_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW - timedelta(minutes=1),
+    )
+    succeeding_row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    provider = ScriptedProvider([RuntimeError("provider down"), None])
+    directory = FakeRecipientDirectory(
+        {account_id: Recipient(account_id=account_id, phone_number=phone_number)}
+    )
+    service = _service(
+        observers=[SmsObserver(provider)],
+        recipient_directory=directory,
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert provider.calls == [
+        (phone_number, "Stored notification content"),
+        (phone_number, "Stored notification content"),
+    ]
+    db_session.refresh(failing_row)
+    db_session.refresh(succeeding_row)
+    assert failing_row.status == NotificationStatus.PENDING
+    assert failing_row.attempt_count == 1
+    assert failing_row.last_attempt_at is not None
+    assert failing_row.last_attempt_at.replace(tzinfo=UTC) == NOW
+    assert failing_row.last_error == "RuntimeError: provider down"
+    assert succeeding_row.status == NotificationStatus.SENT
+    assert succeeding_row.attempt_count == 1
+    assert succeeding_row.last_error is None
+    assert succeeding_row.next_retry_at is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("directory bug"), SQLAlchemyError("database error")],
+)
+def test_dispatch_due_propagates_unexpected_directory_errors(db_session, error):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(NotificationChannel.SMS)
+    directory = FailingDirectory(error)
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    with pytest.raises(type(error)) as exc_info:
+        service.dispatch_due(db_session, now=NOW)
+
+    assert exc_info.value is error
+    assert observer.deliveries == []
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 0
+
+
+def test_dispatch_due_propagates_unexpected_observer_errors(db_session):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = ExplodingObserver()
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    with pytest.raises(RuntimeError, match="observer bug"):
+        service.dispatch_due(db_session, now=NOW)
+
+    assert len(observer.deliveries) == 1
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 0
