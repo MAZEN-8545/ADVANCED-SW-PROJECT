@@ -5,6 +5,24 @@ from ledger entries, simulated top-ups, account blocks and the simulated custome
 verification upgrade. Routes are registered once by `create_app()`; the interactive
 schema is available at `/docs` and `/openapi.json`.
 
+## Account reads and effective status
+
+`GET /accounts/me` and `GET /accounts/{account_id}` return `AccountResponse` (and agent
+creation/reads return the inherited `AgentResponse`). The response includes `status`,
+`block_reason` and `blocked_until`, and account creation routes use the same projection.
+
+- `status` is the effective status at response time, computed from
+  `Account.is_blocked_at()` using one current UTC timestamp per response rather than from
+  the raw persisted `status` column. The ORM entity is not mutated by reads.
+- A permanent block returns `status: "BLOCKED"`, the stored `block_reason`, and
+  `blocked_until: null`.
+- An active temporary block (`blocked_until` in the future) returns `status: "BLOCKED"`,
+  the stored `block_reason`, and the UTC `blocked_until`.
+- An expired temporary block (`blocked_until` in the past) returns `status: "ACTIVE"` while
+  retaining the last `block_reason` and the past UTC `blocked_until` as metadata. The
+  persisted row may still say `BLOCKED`; effective status is what clients should use for
+  current restrictions, while `block_reason`/`blocked_until` explain the historical block.
+
 ## Verification upgrade (US-02 / FR-2)
 
 `POST /accounts/me/verification-requests` lets an authenticated customer request a
@@ -114,6 +132,10 @@ are accepted through the existing `STAFF_ROLES` convention (`support`, `admin`).
 `block_account()` and `unblock_account()` are transaction-neutral: they never commit or
 roll back. Each HTTP route commits after the service succeeds, so the account state change
 and its audit row share the caller-owned transaction and roll back together on failure.
+The services lock the account row (`SELECT ... FOR UPDATE`, refreshing any identity-map
+state) before checking mutable block state, so concurrent block/block, unblock/unblock and
+block/unblock requests serialize to one valid outcome and one audit row per transition.
+The same locking protects concurrent verification upgrades.
 
 Blocked accounts can still read their balance and transaction history (A24). Top-ups and
 the US-02 verification upgrade reject them with `403 {"detail":"account blocked"}`; an
@@ -128,3 +150,27 @@ Temporary `blocked_until` semantics also support the 10-minute block described b
 A11, but Fraud Checks is not implemented here: the velocity rule, attempt counting and
 automatic temporary block creation remain part of that teammate-owned module. Implementing
 temporary expiry does not claim US-24 is complete.
+
+## Wallet top-ups, replay and limits
+
+- `POST /wallet/top-ups/card` accepts the existing payer roles (`customer` and `agent`).
+  Agent-role card top-ups remain authorized and fund the authenticated agent's own wallet,
+  recording the agent as initiator and audit actor; restricting this would be a separate
+  product decision.
+- `POST /wallet/top-ups/agent` is agent-only and moves agent cash to the named customer in
+  one transaction after checking both accounts.
+- Idempotency replay precedes the blocked-account check. Repeating a previously successful
+  card top-up with the same idempotency key and payload while the customer is blocked, or
+  repeating a successful agent-cash top-up while the customer or agent is blocked, returns
+  the original stored result without new ledger movement or audit rows. A new idempotency
+  key while an involved account is blocked is still rejected with
+  `403 {"detail":"account blocked"}`.
+- Services never commit or roll back; routes commit after success so the top-up row, ledger
+  entries and audit row share one transaction. If audit writing fails, the request rolls
+  back all top-up, ledger and audit changes.
+- There is no business-level maximum wallet balance (A29). Large representable amounts can
+  accumulate across top-ups, and balances remain ledger-derived `Decimal` sums. The
+  `NUMERIC(14,2)` database storage and Pydantic `max_digits=14, decimal_places=2` request
+  validation impose a per-entry representation boundary: amounts outside that precision or
+  with more than two decimal places are rejected with `422`, which is a storage/validation
+  limit rather than a wallet balance cap.
