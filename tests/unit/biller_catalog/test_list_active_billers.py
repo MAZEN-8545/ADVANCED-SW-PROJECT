@@ -28,6 +28,7 @@ def _service(
     *,
     public_id="electroco-prepaid",
     name="Prepaid electricity",
+    identifier_field="meter_number",
     customer_sets_amount=False,
     active=True,
 ):
@@ -35,7 +36,7 @@ def _service(
         biller.id,
         public_id=public_id,
         name=name,
-        identifier_field="meter_number",
+        identifier_field=identifier_field,
         min_amount=Decimal("5.00"),
         max_amount=Decimal("10000.00"),
         customer_sets_amount=customer_sets_amount,
@@ -89,8 +90,12 @@ def test_inactive_billers_are_excluded(db_session):
 
 def test_inactive_services_are_excluded(db_session):
     biller = _biller(db_session)
-    _service(db_session, biller, public_id="electroco-prepaid", active=False)
-    _service(db_session, biller, public_id="electroco-postpaid", name="Postpaid electricity")
+    inactive = _service(db_session, biller, public_id="electroco-prepaid", active=False)
+    active = _service(
+        db_session, biller, public_id="electroco-postpaid", name="Postpaid electricity"
+    )
+    _field(db_session, inactive)
+    _field(db_session, active)
 
     result = _list(db_session)
 
@@ -199,8 +204,14 @@ def test_billers_are_ordered_by_code(db_session):
 
 def test_services_are_ordered_by_public_id(db_session):
     biller = _biller(db_session)
-    _service(db_session, biller, public_id="electroco-postpaid", name="Postpaid electricity")
-    _service(db_session, biller, public_id="electroco-prepaid", name="Prepaid electricity")
+    postpaid = _service(
+        db_session, biller, public_id="electroco-postpaid", name="Postpaid electricity"
+    )
+    prepaid = _service(
+        db_session, biller, public_id="electroco-prepaid", name="Prepaid electricity"
+    )
+    _field(db_session, postpaid)
+    _field(db_session, prepaid)
 
     result = _list(db_session)
 
@@ -212,7 +223,7 @@ def test_services_are_ordered_by_public_id(db_session):
 
 def test_input_fields_are_ordered_by_display_order_then_name(db_session):
     biller = _biller(db_session)
-    service = _service(db_session, biller)
+    service = _service(db_session, biller, identifier_field="alpha")
     _field(db_session, service, name="zeta", label="Zeta", display_order=5)
     _field(db_session, service, name="beta", label="Beta", display_order=5)
     _field(db_session, service, name="alpha", label="Alpha", display_order=1)
@@ -234,6 +245,7 @@ def test_each_service_lists_only_its_own_fields(db_session):
         biller,
         public_id="electroco-postpaid",
         name="Postpaid electricity",
+        identifier_field="account_number",
     )
     _field(db_session, first, name="meter_number", display_order=1)
     _field(db_session, second, name="account_number", display_order=1)
@@ -249,13 +261,13 @@ def test_each_service_lists_only_its_own_fields(db_session):
     )
 
 
-def test_service_without_fields_has_an_empty_field_tuple(db_session):
+def test_service_without_fields_is_hidden_from_the_catalog(db_session):
     biller = _biller(db_session)
     _service(db_session, biller)
 
     result = _list(db_session)
 
-    assert result[0].services[0].input_fields == ()
+    assert result[0].services == ()
 
 
 def test_listing_does_not_mutate_the_session(db_session):

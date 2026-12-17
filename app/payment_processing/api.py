@@ -1,5 +1,6 @@
 """FastAPI boundary for payment, support and authenticated biller callbacks."""
 
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
@@ -90,6 +91,10 @@ def parse_amount(value: object) -> Decimal:
         return Decimal(value)
     except InvalidOperation as error:
         raise ValueError("invalid amount") from error
+
+
+def reject_json_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
 
 
 class InquiryRequest(BaseModel):
@@ -195,9 +200,11 @@ class DailyTotalsResponse(BaseModel):
 
 
 class Callback(BaseModel):
-    paylink_reference: UUID
+    model_config = ConfigDict(extra="ignore")
+    paylink_reference: Annotated[str, Field(min_length=1, max_length=200)]
     biller_reference: Annotated[str, Field(min_length=1, max_length=200)]
-    status: Literal[BillerStatus.SUCCESS, BillerStatus.FAILED]
+    status: Literal["SUCCESS", "FAILED"]
+    completed_at: datetime | None = None
     error_code: Annotated[str, Field(max_length=200)] | None = None
     message: Reason | None = None
 
@@ -269,22 +276,28 @@ def refund_approval(reference: UUID, staff: Support, service: Service):
 
 @router.post("/callbacks/{biller_code}")
 async def biller_callback(biller_code: str, request: Request, service: Service):
+    """Authenticate, validate and durably apply one biller callback."""
     code = biller_code.upper()
     raw = await request.body()
     if not await service.ports.billers.verify_callback(code, request.headers, raw):
         raise HTTPException(401, "invalid biller callback credentials")
     try:
         callback = Callback.model_validate_json(raw)
-    except ValidationError as error:
+        payload = json.loads(raw, parse_constant=reject_json_constant)
+    except (ValidationError, ValueError) as error:
         raise HTTPException(422, "invalid callback payload") from error
     result = BillerResult(
-        str(callback.paylink_reference),
+        callback.paylink_reference,
         BillerStatus(callback.status),
         callback.biller_reference,
         callback.error_code,
         callback.message,
     )
-    await run_in_threadpool(
-        service.record_result, callback.paylink_reference, code, result, "callback"
+    outcome = await run_in_threadpool(
+        service.process_callback,
+        callback.paylink_reference,
+        code,
+        result,
+        payload,
     )
-    return {"acknowledged": True}
+    return {"result": getattr(outcome, "value", outcome)}

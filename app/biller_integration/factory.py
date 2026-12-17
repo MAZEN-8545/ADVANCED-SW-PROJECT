@@ -27,7 +27,15 @@ def get_adapter(biller_code: str, config: dict) -> BillerAdapter:
     ):
         raise ValueError(f"Missing or invalid configuration for biller: {biller_code}")
 
-    return adapter_class(
-        base_url=biller_config["base_url"],
-        timeout_s=biller_config.get("timeout_s", 10.0),
-    )
+    kwargs = {
+        "base_url": biller_config["base_url"],
+        "timeout_s": biller_config.get("timeout_s", 10.0),
+    }
+    if adapter_class is TopUpNetAdapter:
+        callback_url = biller_config.get("callback_url")
+        if callback_url is not None:
+            if not isinstance(callback_url, str) or not callback_url.strip():
+                raise ValueError(f"Invalid callback_url for biller: {biller_code}")
+            callback_url = callback_url.strip()
+        kwargs["callback_url"] = callback_url
+    return adapter_class(**kwargs)

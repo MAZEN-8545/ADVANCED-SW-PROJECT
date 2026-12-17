@@ -64,6 +64,22 @@ def test_missing_billers_section_raises_value_error():
         get_adapter("ELECTROCO", {})
 
 
+def test_topupnet_uses_configured_base_url_and_optional_callback_url():
+    adapter = get_adapter(
+        "TOPUPNET", {"billers": {"TOPUPNET": {"base_url": "http://topupnet.test"}}}
+    )
+    assert adapter.base_url == "http://topupnet.test"
+    assert adapter.callback_url is None
+
+
+def test_topupnet_callback_url_config_is_validated():
+    with pytest.raises(ValueError, match="Invalid callback_url"):
+        get_adapter(
+            "TOPUPNET",
+            {"billers": {"TOPUPNET": {"base_url": "http://topupnet.test", "callback_url": "  "}}},
+        )
+
+
 def test_real_yaml_builds_every_registered_biller():
     config = load_config()
 
@@ -71,3 +87,5 @@ def test_real_yaml_builds_every_registered_biller():
         adapter = get_adapter(biller_code, config)
         assert isinstance(adapter, _REGISTRY[biller_code])
         assert adapter.base_url
+    topupnet = get_adapter("TOPUPNET", config)
+    assert topupnet.callback_url == "http://localhost:8000/api/callbacks/topupnet"

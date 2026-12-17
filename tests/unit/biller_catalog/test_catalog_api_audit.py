@@ -129,14 +129,16 @@ def test_input_field_add_update_remove_are_audited(api_env):
         session.commit()
 
     created = client.post(
-        "/catalog/services/electroco-prepaid/fields", json=field_payload(), headers=headers
+        "/catalog/services/electroco-prepaid/fields",
+        json=field_payload(name="account_number", label="Account number"),
+        headers=headers,
     )
     assert created.status_code == 201
     field_id = created.json()["id"]
     assert (
         client.patch(
             f"/catalog/input-fields/{field_id}",
-            json={"label": "Meter number (8 digits)"},
+            json={"label": "Account number (6 digits)"},
             headers=headers,
         ).status_code
         == 200
@@ -154,9 +156,9 @@ def test_input_field_add_update_remove_are_audited(api_env):
             assert entry.actor_role == "admin"
             assert entry.object_type == "service_input_field"
             assert entry.object_id == field_id
-        assert added.details["name"] == "meter_number"
-        assert updated.details["label"] == "Meter number (8 digits)"
-        assert removed.details["name"] == "meter_number"
+        assert added.details["name"] == "account_number"
+        assert updated.details["label"] == "Account number (6 digits)"
+        assert removed.details["name"] == "account_number"
 
 
 def test_failed_operations_create_no_audit_records(api_env):

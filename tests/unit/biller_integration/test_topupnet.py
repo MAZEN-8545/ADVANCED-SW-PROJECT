@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 import pytest_asyncio
@@ -139,3 +141,58 @@ async def test_missing_callback_url_returns_failed_without_request():
     assert result.status == BillerStatus.FAILED
     assert result.error_code == "MISSING_CALLBACK_URL"
     assert called is False
+
+
+@pytest.mark.asyncio
+async def test_configured_callback_url_is_sent_when_request_omits_it():
+    seen = {}
+
+    async def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "paylink_reference": "PL-T-1001",
+                "biller_reference": "TOP-8001",
+                "status": "ACCEPTED",
+                "message": "Recharge request accepted.",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    adapter = TopUpNetAdapter(
+        "http://test",
+        transport=transport,
+        callback_url="http://paylink.test/api/callbacks/topupnet",
+    )
+    result = await adapter.pay(make_request(callback_url=None))
+
+    assert result.status == BillerStatus.PENDING
+    assert seen["callback_url"] == "http://paylink.test/api/callbacks/topupnet"
+
+
+@pytest.mark.asyncio
+async def test_blank_request_callback_url_falls_back_to_configured_url():
+    seen = {}
+
+    async def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={
+                "paylink_reference": "PL-T-1001",
+                "biller_reference": "TOP-8001",
+                "status": "ACCEPTED",
+                "message": "Recharge request accepted.",
+            },
+        )
+
+    adapter = TopUpNetAdapter(
+        "http://test",
+        transport=httpx.MockTransport(handler),
+        callback_url="http://paylink.test/api/callbacks/topupnet",
+    )
+    result = await adapter.pay(make_request(callback_url="   "))
+
+    assert result.status == BillerStatus.PENDING
+    assert seen["callback_url"] == "http://paylink.test/api/callbacks/topupnet"

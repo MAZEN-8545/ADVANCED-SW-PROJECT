@@ -1,5 +1,6 @@
 """FastAPI boundary for Accounts & Wallet."""
 
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -9,33 +10,46 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
+    AccountAlreadyBlockedError,
     AccountBlockedError,
+    AccountNotBlockedError,
     AccountNotFoundError,
+    CustomerOnlyError,
     IdempotencyConflictError,
+    InvalidBlockedUntilError,
+    InvalidBlockReasonError,
     InvalidCardError,
     InvalidIdempotencyKeyError,
+    InvalidVerificationOutcomeError,
     PhoneAlreadyRegisteredError,
     TerminalCodeAlreadyRegisteredError,
     WalletError,
     WalletNotFoundError,
 )
-from app.accounts_wallet.models import TopUpStatus
+from app.accounts_wallet.models import Account, AccountStatus, Agent, TopUpStatus
 from app.accounts_wallet.schemas import (
+    AccountBlockRequest,
     AccountResponse,
+    AccountStatusResponse,
     AgentCreate,
     AgentResponse,
     AgentTopUpRequest,
     CardTopUpRequest,
     CustomerCreate,
     TopUpResponse,
+    VerificationRequestCreate,
+    VerificationUpgradeResponse,
     WalletBalanceResponse,
     WalletTransactionsPage,
 )
 from app.accounts_wallet.service import (
     WalletService,
+    block_account,
     find_account,
     register_agent,
     register_customer,
+    request_verification_upgrade,
+    unblock_account,
 )
 from app.payment_processing.contracts import AuthPort, Principal
 from app.shared.db import get_session
@@ -53,11 +67,17 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
         (PhoneAlreadyRegisteredError, 409),
         (TerminalCodeAlreadyRegisteredError, 409),
         (IdempotencyConflictError, 409),
+        (AccountAlreadyBlockedError, 409),
+        (AccountNotBlockedError, 409),
         (AccountBlockedError, 403),
+        (CustomerOnlyError, 403),
         (AccountNotFoundError, 404),
         (WalletNotFoundError, 404),
+        (InvalidBlockReasonError, 422),
+        (InvalidBlockedUntilError, 422),
         (InvalidCardError, 422),
         (InvalidIdempotencyKeyError, 422),
+        (InvalidVerificationOutcomeError, 422),
     ):
         if isinstance(error, error_type):
             status_code = mapped_status
@@ -94,19 +114,65 @@ def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Princ
     return principal
 
 
+def staff_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role not in STAFF_ROLES:
+        raise HTTPException(403, "staff role required")
+    return principal
+
+
 def agent_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
     if principal.role != "agent":
         raise HTTPException(403, "agent role required")
     return principal
 
 
+def customer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
+    if principal.role != "customer":
+        raise HTTPException(403, "customer role required")
+    return principal
+
+
 Caller = Annotated[Principal, Depends(get_principal)]
 Payer = Annotated[Principal, Depends(payer_only)]
 Admin = Annotated[Principal, Depends(admin_only)]
+Staff = Annotated[Principal, Depends(staff_only)]
 AgentPayer = Annotated[Principal, Depends(agent_only)]
+Customer = Annotated[Principal, Depends(customer_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]
+
+
+def _account_response(account: Account) -> AccountResponse:
+    """Project effective status and current block metadata without mutating the ORM row."""
+    status = (
+        AccountStatus.BLOCKED if account.is_blocked_at(datetime.now(UTC)) else AccountStatus.ACTIVE
+    )
+    blocked_until = account.blocked_until
+    if blocked_until is not None:
+        if blocked_until.tzinfo is None or blocked_until.utcoffset() is None:
+            blocked_until = blocked_until.replace(tzinfo=UTC)
+        else:
+            blocked_until = blocked_until.astimezone(UTC)
+    data = {
+        "id": account.id,
+        "kind": account.kind,
+        "display_name": account.display_name,
+        "phone_number": account.phone_number,
+        "email": account.email,
+        "status": status,
+        "block_reason": account.block_reason,
+        "blocked_until": blocked_until,
+        "verification_level": account.verification_level,
+    }
+    if isinstance(account, Agent):
+        return AgentResponse(
+            **data,
+            terminal_code=account.terminal_code,
+            shop_name=account.shop_name,
+            shop_address=account.shop_address,
+        )
+    return AccountResponse(**data)
 
 
 @router.post("/accounts/customers", response_model=AccountResponse, status_code=201)
@@ -118,7 +184,7 @@ def create_customer(body: CustomerCreate, session: SessionDep):
         email=body.email,
     )
     session.commit()
-    return account
+    return _account_response(account)
 
 
 @router.post("/accounts/agents", response_model=AgentResponse, status_code=201)
@@ -135,19 +201,71 @@ def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
         actor_role=_admin.role,
     )
     session.commit()
-    return agent
+    return _account_response(agent)
 
 
 @router.get("/accounts/me", response_model=AccountResponse)
 def read_my_account(caller: Caller, session: SessionDep):
-    return find_account(session, caller.account_id)
+    return _account_response(find_account(session, caller.account_id))
+
+
+@router.post("/accounts/me/verification-requests", response_model=VerificationUpgradeResponse)
+def create_verification_request(
+    body: VerificationRequestCreate,
+    customer: Customer,
+    session: SessionDep,
+):
+    result = request_verification_upgrade(
+        session,
+        customer.account_id,
+        simulated_outcome=body.simulated_outcome,
+        actor_id=customer.account_id,
+        actor_role=customer.role,
+    )
+    session.commit()
+    return VerificationUpgradeResponse(
+        outcome=result.outcome,
+        verification_level=result.account.verification_level,
+        reason=result.reason,
+    )
 
 
 @router.get("/accounts/{account_id}", response_model=AccountResponse)
 def read_account(account_id: UUID, caller: Caller, session: SessionDep):
     if caller.account_id != account_id and caller.role not in STAFF_ROLES:
         raise HTTPException(403, "forbidden")
-    return find_account(session, account_id)
+    return _account_response(find_account(session, account_id))
+
+
+@router.post("/accounts/{account_id}/block", response_model=AccountStatusResponse)
+def block_account_route(
+    account_id: UUID,
+    body: AccountBlockRequest,
+    staff: Staff,
+    session: SessionDep,
+):
+    account = block_account(
+        session,
+        account_id,
+        reason=body.reason,
+        blocked_until=body.blocked_until,
+        actor_id=staff.account_id,
+        actor_role=staff.role,
+    )
+    session.commit()
+    return account
+
+
+@router.post("/accounts/{account_id}/unblock", response_model=AccountStatusResponse)
+def unblock_account_route(account_id: UUID, staff: Staff, session: SessionDep):
+    account = unblock_account(
+        session,
+        account_id,
+        actor_id=staff.account_id,
+        actor_role=staff.role,
+    )
+    session.commit()
+    return account
 
 
 @router.get("/wallet/balance", response_model=WalletBalanceResponse)
