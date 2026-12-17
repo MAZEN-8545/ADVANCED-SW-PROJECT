@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.payment_processing.contracts import PaymentNotice
 
+from .config import NotificationRules
 from .directory import RecipientDirectory
 from .models import Notification, NotificationStatus
 from .observers import (
@@ -39,6 +40,7 @@ class NotificationService:
         observers: Iterable[NotificationObserver],
         recipient_directory: RecipientDirectory,
         clock: Callable[[], datetime] = utc_now,
+        rules: NotificationRules | None = None,
     ) -> None:
         self._renderer = renderer
         self._observers = list(observers)
@@ -47,6 +49,7 @@ class NotificationService:
         self._observers_by_channel = {observer.channel: observer for observer in self._observers}
         self._recipient_directory = recipient_directory
         self._clock = clock
+        self._rules = rules if rules is not None else NotificationRules.load()
 
     def enqueue(self, session: Session, notice: PaymentNotice) -> None:
         dialect = self._dialect(session)
@@ -159,6 +162,13 @@ class NotificationService:
                 notification.next_retry_at = None
             else:
                 notification.last_error = result.error
+                if notification.attempt_count > self._rules.max_retries:
+                    notification.status = NotificationStatus.UNDELIVERED
+                    notification.next_retry_at = None
+                else:
+                    delay = self._rules.retry_delays[notification.attempt_count - 1]
+                    notification.status = NotificationStatus.PENDING
+                    notification.next_retry_at = dispatch_time + delay
 
         session.flush()
 

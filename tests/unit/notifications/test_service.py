@@ -193,8 +193,13 @@ def _service(
     observers: list | None = None,
     recipient_directory: FakeRecipientDirectory | None = None,
     clock=None,
+    rules=None,
 ) -> NotificationService:
-    kwargs = {"clock": clock} if clock is not None else {}
+    kwargs = {}
+    if clock is not None:
+        kwargs["clock"] = clock
+    if rules is not None:
+        kwargs["rules"] = rules
     return NotificationService(
         renderer=renderer if renderer is not None else RecordingRenderer(),
         observers=(
@@ -1284,3 +1289,184 @@ def test_history_keeps_distinct_notices_with_same_reference_separate(db_session)
     }
     assert entries[str(second_notice_id)]["kind"] == "payment.completed"
     assert [channel["channel"] for channel in entries[str(second_notice_id)]["channels"]] == ["SMS"]
+
+
+def test_dispatch_due_schedules_retry_after_failure_with_first_configured_delay(db_session):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(
+        NotificationChannel.SMS,
+        result=DeliveryResult(delivered=False, error="RuntimeError: sms down"),
+    )
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+
+    assert len(observer.deliveries) == 1
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 1
+    assert row.last_attempt_at is not None
+    assert row.last_attempt_at.replace(tzinfo=UTC) == NOW
+    assert row.last_error == "RuntimeError: sms down"
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=1)
+
+
+def test_dispatch_due_respects_configured_retry_delays_and_undelivered_limit(db_session):
+    from app.notifications.config import NotificationRules
+
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(
+        NotificationChannel.SMS,
+        result=DeliveryResult(delivered=False, error="RuntimeError: sms down"),
+    )
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    rules = NotificationRules(max_retries=2, retry_delays_minutes=(2, 7))
+    service = _service(observers=[observer], recipient_directory=directory, rules=rules)
+
+    service.dispatch_due(db_session, now=NOW)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 1
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=2)
+
+    service.dispatch_due(db_session, now=NOW + timedelta(minutes=1))
+    assert len(observer.deliveries) == 1
+
+    service.dispatch_due(db_session, now=NOW + timedelta(minutes=2))
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 2
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=9)
+
+    service.dispatch_due(db_session, now=NOW + timedelta(minutes=9))
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.UNDELIVERED
+    assert row.attempt_count == 3
+    assert row.next_retry_at is None
+    assert row.last_error == "RuntimeError: sms down"
+    assert len(observer.deliveries) == 3
+
+
+def test_dispatch_due_reaches_undelivered_after_initial_attempt_plus_three_retries(db_session):
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        next_retry_at=NOW,
+    )
+    observer = RecordingObserver(
+        NotificationChannel.SMS,
+        result=DeliveryResult(delivered=False, error="RuntimeError: sms down"),
+    )
+    directory = FakeRecipientDirectory(
+        {
+            row.recipient_account_id: Recipient(
+                account_id=row.recipient_account_id,
+                phone_number="01000000001",
+            )
+        }
+    )
+    service = _service(observers=[observer], recipient_directory=directory)
+
+    service.dispatch_due(db_session, now=NOW)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 1
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=1)
+
+    second_attempt_at = NOW + timedelta(minutes=1)
+    service.dispatch_due(db_session, now=second_attempt_at)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 2
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == second_attempt_at + timedelta(minutes=5)
+
+    third_attempt_at = second_attempt_at + timedelta(minutes=5)
+    service.dispatch_due(db_session, now=third_attempt_at)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 3
+    assert row.next_retry_at is not None
+    assert row.next_retry_at.replace(tzinfo=UTC) == third_attempt_at + timedelta(minutes=15)
+
+    fourth_attempt_at = third_attempt_at + timedelta(minutes=15)
+    service.dispatch_due(db_session, now=fourth_attempt_at)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.UNDELIVERED
+    assert row.attempt_count == 4
+    assert row.next_retry_at is None
+    assert row.last_attempt_at is not None
+    assert row.last_attempt_at.replace(tzinfo=UTC) == fourth_attempt_at
+    assert row.last_error == "RuntimeError: sms down"
+    assert len(observer.deliveries) == 4
+
+    service.dispatch_due(db_session, now=fourth_attempt_at + timedelta(hours=1))
+    assert len(observer.deliveries) == 4
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.UNDELIVERED
+    assert row.attempt_count == 4
+
+
+def test_dispatch_due_marks_sent_when_retry_succeeds(db_session):
+    account_id = uuid4()
+    phone_number = "01000000001"
+    row = _seed_notification(
+        db_session,
+        channel=NotificationChannel.SMS,
+        recipient_account_id=account_id,
+        next_retry_at=NOW,
+    )
+    provider = ScriptedProvider([RuntimeError("provider down"), None])
+    directory = FakeRecipientDirectory(
+        {account_id: Recipient(account_id=account_id, phone_number=phone_number)}
+    )
+    service = _service(
+        observers=[SmsObserver(provider)],
+        recipient_directory=directory,
+    )
+
+    service.dispatch_due(db_session, now=NOW)
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.PENDING
+    assert row.attempt_count == 1
+    assert row.last_error == "RuntimeError: provider down"
+
+    service.dispatch_due(db_session, now=NOW + timedelta(minutes=1))
+    db_session.refresh(row)
+    assert row.status == NotificationStatus.SENT
+    assert row.attempt_count == 2
+    assert row.last_attempt_at is not None
+    assert row.last_attempt_at.replace(tzinfo=UTC) == NOW + timedelta(minutes=1)
+    assert row.last_error is None
+    assert row.next_retry_at is None
+    assert provider.calls == [
+        (phone_number, "Stored notification content"),
+        (phone_number, "Stored notification content"),
+    ]
