@@ -195,9 +195,7 @@ async def test_first_callback_is_applied_once(callback_env, callback_client):
 
 
 @pytest.mark.asyncio
-async def test_uuid_reference_format_variants_apply_to_the_payment(
-    callback_env, callback_client
-):
+async def test_uuid_reference_format_variants_apply_to_the_payment(callback_env, callback_client):
     env = callback_env
     reference = seed_payment(env.sessions)
     uppercase = str(reference).upper()
@@ -231,9 +229,7 @@ async def test_duplicate_is_ignored_logged_and_counted(callback_env, callback_cl
     env = callback_env
     reference = seed_payment(env.sessions)
     async with callback_client as client:
-        first = await client.post(
-            "/api/callbacks/topupnet", json=payload(reference), headers=TOKEN
-        )
+        first = await client.post("/api/callbacks/topupnet", json=payload(reference), headers=TOKEN)
         with caplog.at_level(logging.INFO):
             second = await client.post(
                 "/api/callbacks/topupnet", json=payload(reference), headers=TOKEN
@@ -376,9 +372,7 @@ async def test_failure_inside_apply_rolls_back_insert(callback_env, callback_cli
 
         # A retry after the transient failure still applies because the insert rolled back.
         env.ports.fail_settle = False
-        retry = await client.post(
-            "/api/callbacks/topupnet", json=payload(reference), headers=TOKEN
-        )
+        retry = await client.post("/api/callbacks/topupnet", json=payload(reference), headers=TOKEN)
         assert retry.status_code == 200
         assert retry.json() == {"result": "APPLIED"}
         assert count(env.engine) == 1

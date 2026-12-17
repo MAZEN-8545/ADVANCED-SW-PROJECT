@@ -51,9 +51,7 @@ def record_callback(
     statement = (
         insert_fn(BillerCallback)
         .values(**values)
-        .on_conflict_do_nothing(
-            index_elements=[BillerCallback.biller, BillerCallback.external_ref]
-        )
+        .on_conflict_do_nothing(index_elements=[BillerCallback.biller, BillerCallback.external_ref])
         .returning(BillerCallback.id)
     )
     if session.scalar(statement) is not None:
