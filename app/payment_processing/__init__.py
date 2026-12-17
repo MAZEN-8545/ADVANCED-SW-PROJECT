@@ -14,10 +14,11 @@ from .contracts import (
     PaymentPorts,
     Principal,
 )
-from .service import PaymentService
+from .service import CallbackOutcome, PaymentService
 from .state import PaymentStatus
 
 __all__ = [
+    "CallbackOutcome",
     "InquiryRefused",
     "PayableService",
     "PaymentError",
