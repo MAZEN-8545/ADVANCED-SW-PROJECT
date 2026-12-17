@@ -142,6 +142,7 @@ class NotificationService:
             )
             .order_by(Notification.next_retry_at, Notification.id)
             .limit(limit)
+            .with_for_update(skip_locked=True)
         ).all()
         dispatch_plan = [
             (notification, self._observer_for(notification.channel)) for notification in rows
