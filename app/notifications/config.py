@@ -12,10 +12,12 @@ BUSINESS_RULES = Path(__file__).resolve().parents[2] / "config" / "business_rule
 
 
 class NotificationRules(BaseModel):
-    """Retry limits and delays from the ``notifications`` config section."""
+    """Retry limits, delays and worker settings from the ``notifications`` section."""
 
     max_retries: int = Field(ge=0)
     retry_delays_minutes: tuple[PositiveInt, ...]
+    worker_poll_seconds: int = Field(default=1, gt=0, strict=True)
+    worker_batch_size: int = Field(default=20, gt=0, strict=True)
 
     @field_validator("retry_delays_minutes")
     @classmethod
