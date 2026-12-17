@@ -1,11 +1,13 @@
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.accounts_wallet.errors import InvalidAmountError
 from app.accounts_wallet.models import FundsHold, HoldStatus, LedgerEntry, LedgerEntryType
+from app.accounts_wallet.schemas import AgentTopUpRequest, CardTopUpRequest
 from app.accounts_wallet.service import WalletService, register_customer
 
 
@@ -98,3 +100,55 @@ def test_database_rejects_non_positive_funds_hold_amount(db_session, amount):
         db_session.flush()
 
     db_session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        (
+            CardTopUpRequest,
+            {"amount": "1000000000000.00", "card_token": "ok-4242"},
+        ),
+        (
+            AgentTopUpRequest,
+            {"customer_phone_number": "01000000001", "amount": "1000000000000.00"},
+        ),
+        (
+            CardTopUpRequest,
+            {"amount": "100000000000.001", "card_token": "ok-4242"},
+        ),
+        (
+            AgentTopUpRequest,
+            {"customer_phone_number": "01000000001", "amount": "100000000000.001"},
+        ),
+    ],
+    ids=[
+        "card-whole-digits",
+        "agent-whole-digits",
+        "card-decimal-places",
+        "agent-decimal-places",
+    ],
+)
+def test_top_up_request_schema_enforces_numeric_14_2_boundary(schema, payload):
+    with pytest.raises(ValidationError):
+        schema.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("schema", "payload"),
+    [
+        (
+            CardTopUpRequest,
+            {"amount": "999999999999.99", "card_token": "ok-4242"},
+        ),
+        (
+            AgentTopUpRequest,
+            {"customer_phone_number": "01000000001", "amount": "999999999999.99"},
+        ),
+    ],
+    ids=["card-largest-amount", "agent-largest-amount"],
+)
+def test_top_up_request_schema_accepts_largest_numeric_14_2_amount(schema, payload):
+    request = schema.model_validate(payload)
+
+    assert request.amount == Decimal("999999999999.99")

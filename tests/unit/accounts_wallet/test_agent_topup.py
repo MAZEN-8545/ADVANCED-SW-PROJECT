@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -21,6 +21,7 @@ from app.accounts_wallet.models import (
 from app.accounts_wallet.service import block_account, register_agent, register_customer
 from app.main import create_app
 from app.payment_processing.contracts import Principal
+from app.shared.audit import AuditEntry
 from app.shared.db import Base, get_session
 
 
@@ -39,6 +40,15 @@ def api_env():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def _disable_pysqlite_implicit_transactions(dbapi_connection, _record):
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin_transaction(connection):
+        connection.exec_driver_sql("BEGIN")
+
     testing_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(engine)
     auth = FakeAuth()
@@ -284,6 +294,63 @@ def test_blocked_agent_cannot_top_up_a_customer(api_env):
 
     assert response.status_code == 403
     assert response.json() == {"detail": "account blocked"}
+    assert _balance(client, "customer-token") == "0.00"
+
+
+@pytest.mark.parametrize("blocked_role", ["customer", "agent"])
+def test_agent_cash_top_up_replay_while_blocked_returns_original(api_env, blocked_role):
+    client, testing_session, auth = api_env
+    ids = _setup(testing_session, auth)
+    first = _post(client, key="blocked-replay-agent")
+    assert first.status_code == 201
+    blocked_account_id = ids["customer_id"] if blocked_role == "customer" else ids["agent_id"]
+    with testing_session() as session:
+        block_account(session, blocked_account_id, reason="suspected fraud")
+        session.commit()
+
+    replay = _post(client, key="blocked-replay-agent")
+
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
+    assert _balance(client, "agent-token") == "700.00"
+    assert _balance(client, "customer-token") == "300.00"
+    with testing_session() as session:
+        assert session.scalar(select(func.count()).select_from(WalletTopUp)) == 1
+        assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 3
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "WALLET_TOP_UP_AGENT")
+            )
+            == 1
+        )
+
+
+def test_agent_cash_top_up_route_rolls_back_when_audit_write_fails(api_env, monkeypatch):
+    client, testing_session, auth = api_env
+    _setup(testing_session, auth)
+
+    def fail_audit(*_args, **_kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("app.accounts_wallet.service.record_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        _post(client, key="audit-fails")
+
+    with testing_session() as session:
+        assert session.scalar(select(func.count()).select_from(WalletTopUp)) == 0
+        assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 1
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "WALLET_TOP_UP_AGENT")
+            )
+            == 0
+        )
+    assert _balance(client, "agent-token") == "1000.00"
     assert _balance(client, "customer-token") == "0.00"
 
 

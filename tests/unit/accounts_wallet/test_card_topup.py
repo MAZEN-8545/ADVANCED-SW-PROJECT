@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -18,9 +18,10 @@ from app.accounts_wallet.models import (
     TopUpStatus,
     WalletTopUp,
 )
-from app.accounts_wallet.service import block_account, register_customer
+from app.accounts_wallet.service import block_account, register_agent, register_customer
 from app.main import create_app
 from app.payment_processing.contracts import Principal
+from app.shared.audit import AuditEntry
 from app.shared.db import Base, get_session
 
 
@@ -39,6 +40,15 @@ def api_env():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
+
+    @event.listens_for(engine, "connect")
+    def _disable_pysqlite_implicit_transactions(dbapi_connection, _record):
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin_transaction(connection):
+        connection.exec_driver_sql("BEGIN")
+
     testing_session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(engine)
     auth = FakeAuth()
@@ -242,6 +252,112 @@ def test_blocked_customer_cannot_top_up(api_env):
     with testing_session() as session:
         assert session.scalar(select(func.count()).select_from(WalletTopUp)) == 0
         assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 0
+
+
+def test_agent_role_can_fund_its_own_wallet_by_card(api_env):
+    client, testing_session, auth = api_env
+    with testing_session() as session:
+        agent, _wallet = register_agent(
+            session,
+            phone_number="01300000020",
+            display_name="Card Agent",
+            terminal_code=f"AG-CARD-{uuid4().hex[:8]}",
+            shop_name="Agent Shop",
+            shop_address="1 Market Street",
+        )
+        session.commit()
+        agent_id = agent.id
+    token = "agent-card-token"
+    auth.principals[token] = Principal(account_id=agent_id, role="agent")
+
+    response = _post(client, token, _payload(amount="250.00"), key="agent-card")
+
+    assert response.status_code == 201
+    assert response.json()["method"] == "SIMULATED_CARD"
+    assert response.json()["amount"] == "250.00"
+    balance = client.get("/wallet/balance", headers=_headers(token))
+    assert balance.json()["available"] == "250.00"
+    with testing_session() as session:
+        top_up = session.scalar(select(WalletTopUp))
+        assert top_up is not None
+        assert top_up.initiated_by_id == agent_id
+        entry = session.scalar(select(AuditEntry).where(AuditEntry.action == "WALLET_TOP_UP_CARD"))
+        assert entry is not None
+        assert entry.actor_id == agent_id
+        assert entry.actor_role == "agent"
+
+
+def test_card_top_up_replay_while_blocked_returns_original(api_env):
+    client, testing_session, auth = api_env
+    account_id, token = _account(testing_session, auth, phone="01300000021")
+    first = _post(client, token, key="blocked-replay")
+    assert first.status_code == 201
+    with testing_session() as session:
+        block_account(session, account_id, reason="suspected fraud")
+        session.commit()
+
+    replay = _post(client, token, key="blocked-replay")
+
+    assert replay.status_code == 201
+    assert replay.json()["id"] == first.json()["id"]
+    balance = client.get("/wallet/balance", headers=_headers(token))
+    assert balance.json()["available"] == "500.00"
+    with testing_session() as session:
+        assert session.scalar(select(func.count()).select_from(WalletTopUp)) == 1
+        assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 1
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "WALLET_TOP_UP_CARD")
+            )
+            == 1
+        )
+
+
+def test_card_top_up_route_rolls_back_when_audit_write_fails(api_env, monkeypatch):
+    client, testing_session, auth = api_env
+    _, token = _account(testing_session, auth, phone="01300000022")
+
+    def fail_audit(*_args, **_kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("app.accounts_wallet.service.record_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        _post(client, token, key="audit-fails")
+
+    with testing_session() as session:
+        assert session.scalar(select(func.count()).select_from(WalletTopUp)) == 0
+        assert session.scalar(select(func.count()).select_from(LedgerEntry)) == 0
+        assert (
+            session.scalar(
+                select(func.count())
+                .select_from(AuditEntry)
+                .where(AuditEntry.action == "WALLET_TOP_UP_CARD")
+            )
+            == 0
+        )
+    balance = client.get("/wallet/balance", headers=_headers(token))
+    assert balance.json()["available"] == "0.00"
+
+
+def test_card_top_up_has_no_business_maximum_wallet_balance(api_env):
+    client, testing_session, auth = api_env
+    _, token = _account(testing_session, auth, phone="01300000023")
+
+    first = _post(client, token, _payload(amount="999999999999.99"), key="large-1")
+    second = _post(client, token, _payload(amount="500000000000.01"), key="large-2")
+
+    assert first.status_code == 201
+    assert second.status_code == 201
+    balance = client.get("/wallet/balance", headers=_headers(token))
+    assert balance.status_code == 200
+    assert balance.json() == {
+        "available": "1500000000000.00",
+        "held": "0.00",
+        "currency": "EGP",
+    }
 
 
 def test_card_top_up_requires_payer_role(api_env):

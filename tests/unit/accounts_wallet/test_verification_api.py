@@ -323,6 +323,29 @@ def test_unknown_customer_account_returns_not_found(api_env):
         assert _upgrade_entries(session) == []
 
 
+def test_route_rolls_back_upgrade_when_audit_write_fails(api_env, monkeypatch):
+    client, testing_session, auth = api_env
+    customer_id = _seed_customer(testing_session, phone="01000000409")
+
+    def fail_audit(*_args, **_kwargs):
+        raise RuntimeError("audit unavailable")
+
+    monkeypatch.setattr("app.accounts_wallet.service.record_audit", fail_audit)
+
+    with pytest.raises(RuntimeError, match="audit unavailable"):
+        client.post(
+            ENDPOINT,
+            json=_payload("approved"),
+            headers=_auth(auth, customer_id),
+        )
+
+    with testing_session() as session:
+        customer = session.get(Customer, customer_id)
+        assert customer is not None
+        assert customer.verification_level is VerificationLevel.BASIC
+        assert _upgrade_entries(session) == []
+
+
 def test_blocked_customer_is_rejected_without_mutation_or_upgrade_audit(api_env):
     client, testing_session, auth = api_env
     customer_id = _seed_customer(testing_session)
