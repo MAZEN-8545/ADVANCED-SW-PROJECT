@@ -92,6 +92,7 @@ class InputFieldView:
 class ServiceView:
     public_id: str
     name: str
+    identifier_field: str
     min_amount: Decimal
     max_amount: Decimal
     customer_sets_amount: bool
@@ -353,6 +354,13 @@ class CatalogService:
 
         _validate_amount_range(new_min_amount, new_max_amount)
 
+        if new_identifier_field != service.identifier_field:
+            target = self._input_field_for_name(service.id, new_identifier_field)
+            if target is None or not target.is_required:
+                raise InvalidServiceIdentifierFieldError(
+                    "identifier field must name a required input field"
+                )
+
         if (
             new_name == service.name
             and new_identifier_field == service.identifier_field
@@ -421,7 +429,7 @@ class CatalogService:
         The pre-check gives the caller a stable error; the savepoint translates a
         concurrent unique violation without leaving the caller's transaction unusable.
         """
-        self._require_service(service_id)
+        service = self._require_service(service_id)
 
         name = _input_field_name(name)
         label = _input_field_label(label)
@@ -432,6 +440,9 @@ class CatalogService:
         duplicate_error = "input field name already registered"
         if self._input_field_id_for_name(service_id, name) is not None:
             raise InputFieldNameAlreadyExistsError(duplicate_error)
+
+        if name == service.identifier_field and not is_required:
+            raise InvalidServiceIdentifierFieldError("identifier field must be required")
 
         field = ServiceInputField(
             service_id=service_id,
@@ -499,8 +510,6 @@ class CatalogService:
             new_validation_pattern if validation_pattern is not _UNSET else field.validation_pattern
         )
 
-        duplicate_error = "input field name already registered"
-
         if (
             effective_name == field.name
             and effective_label == field.label
@@ -510,9 +519,19 @@ class CatalogService:
         ):
             return field
 
+        service = self._require_service(field.service_id)
+
+        if field.name == service.identifier_field and effective_name != service.identifier_field:
+            raise InvalidServiceIdentifierFieldError("identifier field cannot be renamed")
+
+        duplicate_error = "input field name already registered"
+
         other_field_id = self._input_field_id_for_name(field.service_id, effective_name)
         if other_field_id is not None and other_field_id != field.id:
             raise InputFieldNameAlreadyExistsError(duplicate_error)
+
+        if effective_name == service.identifier_field and not effective_is_required:
+            raise InvalidServiceIdentifierFieldError("identifier field must be required")
 
         try:
             with self._session.begin_nested():
@@ -550,6 +569,9 @@ class CatalogService:
         references service input fields, so no dependent rows are affected.
         """
         field = self._require_input_field(field_id)
+        service = self._require_service(field.service_id)
+        if field.name == service.identifier_field:
+            raise InvalidServiceIdentifierFieldError("identifier field cannot be removed")
 
         details = _input_field_audit_details(field)
         self._session.delete(field)
@@ -565,7 +587,11 @@ class CatalogService:
         return field
 
     def list_active_billers(self) -> tuple[BillerView, ...]:
-        """Return the customer-facing catalog with only active billers and services."""
+        """Return the public catalog of active billers and payable active services.
+
+        Active services are included only when a required input field matches their
+        configured identifier field.
+        """
         rows = self._session.execute(
             select(Biller, BillerService)
             .outerjoin(
@@ -579,6 +605,9 @@ class CatalogService:
         service_ids = [service.id for _, service in rows if service is not None]
         fields_by_service: dict[UUID, list[InputFieldView]] = {
             service_id: [] for service_id in service_ids
+        }
+        required_names_by_service: dict[UUID, set[str]] = {
+            service_id: set() for service_id in service_ids
         }
         if service_ids:
             fields = self._session.scalars(
@@ -596,17 +625,23 @@ class CatalogService:
                         validation_pattern=field.validation_pattern,
                     )
                 )
+                if field.is_required:
+                    required_names_by_service[field.service_id].add(field.name)
 
         billers: dict[UUID, Biller] = {}
         services: dict[UUID, list[ServiceView]] = {}
         for biller, service in rows:
             billers[biller.id] = biller
             biller_services = services.setdefault(biller.id, [])
-            if service is not None:
+            if (
+                service is not None
+                and service.identifier_field in required_names_by_service[service.id]
+            ):
                 biller_services.append(
                     ServiceView(
                         public_id=service.public_id,
                         name=service.name,
+                        identifier_field=service.identifier_field,
                         min_amount=service.min_amount,
                         max_amount=service.max_amount,
                         customer_sets_amount=service.customer_sets_amount,
@@ -646,8 +681,20 @@ class CatalogService:
             .order_by(ServiceInputField.display_order, ServiceInputField.name)
         ).all()
 
+        identifier_definition = next(
+            (
+                definition
+                for definition in definitions
+                if definition.name == service.identifier_field
+            ),
+            None,
+        )
+        if identifier_definition is None or not identifier_definition.is_required:
+            raise InvalidServiceIdentifierFieldError(
+                "identifier field must have a required input field definition"
+            )
+
         known_names = {definition.name for definition in definitions}
-        known_names.add(service.identifier_field)
         unknown_names = sorted(name for name in fields if name not in known_names)
         if unknown_names:
             raise UnknownInputFieldError(f"unknown input field: {unknown_names[0]}")
@@ -687,7 +734,11 @@ class CatalogService:
             raise PaymentError(409, "biller unavailable") from error
         except ServiceNotFoundError as error:
             raise PaymentError(404, "service not found") from error
-        except (MissingInputFieldError, UnknownInputFieldError) as error:
+        except (
+            InvalidServiceIdentifierFieldError,
+            MissingInputFieldError,
+            UnknownInputFieldError,
+        ) as error:
             raise PaymentError(422, str(error)) from error
 
         return PayableService(
@@ -740,6 +791,14 @@ class CatalogService:
     def _input_field_id_for_name(self, service_id: UUID, name: str) -> UUID | None:
         return self._session.scalar(
             select(ServiceInputField.id).where(
+                ServiceInputField.service_id == service_id,
+                ServiceInputField.name == name,
+            )
+        )
+
+    def _input_field_for_name(self, service_id: UUID, name: str) -> ServiceInputField | None:
+        return self._session.scalar(
+            select(ServiceInputField).where(
                 ServiceInputField.service_id == service_id,
                 ServiceInputField.name == name,
             )
