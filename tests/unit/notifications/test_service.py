@@ -223,6 +223,7 @@ def _seed_notification(
     reference: UUID | None = None,
     recipient_account_id: UUID | None = None,
     channel: NotificationChannel = NotificationChannel.SMS,
+    template_code: str = "payment.completed",
     content: str = "Stored notification content",
     status: NotificationStatus = NotificationStatus.PENDING,
     next_retry_at: datetime | None = NOW,
@@ -238,7 +239,7 @@ def _seed_notification(
             recipient_account_id if recipient_account_id is not None else uuid4()
         ),
         channel=channel,
-        template_code="payment.completed",
+        template_code=template_code,
         content=content,
         status=status,
         attempt_count=attempt_count,
@@ -1111,3 +1112,175 @@ def test_dispatch_due_propagates_unexpected_observer_errors(db_session):
     db_session.refresh(row)
     assert row.status == NotificationStatus.PENDING
     assert row.attempt_count == 0
+
+
+def _assert_iso_datetime(value: object, expected: datetime) -> None:
+    assert isinstance(value, str)
+    parsed = datetime.fromisoformat(value)
+    assert parsed.replace(tzinfo=None) == expected.replace(tzinfo=None)
+
+
+def test_service_exposes_history_signature_matching_notification_port():
+    service_signature = inspect.signature(NotificationService.history)
+    port_signature = inspect.signature(NotificationPort.history)
+
+    assert list(service_signature.parameters) == list(port_signature.parameters)
+
+
+def test_history_returns_empty_list_when_no_notifications_exist(db_session):
+    service = _service()
+
+    assert service.history(db_session, uuid4()) == []
+
+
+def test_history_groups_channels_under_notice_with_status_and_attempt_details(db_session):
+    reference = uuid4()
+    notice_id = uuid4()
+    last_attempt = NOW - timedelta(minutes=2)
+    sms_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        channel=NotificationChannel.SMS,
+        template_code="payment.failed",
+        status=NotificationStatus.SENT,
+        attempt_count=2,
+        last_attempt_at=last_attempt,
+        last_error=None,
+        next_retry_at=None,
+    )
+    push_row = _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        channel=NotificationChannel.PUSH,
+        template_code="payment.failed",
+        status=NotificationStatus.PENDING,
+        attempt_count=1,
+        last_attempt_at=NOW,
+        last_error="RuntimeError: push down",
+    )
+    _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        channel=NotificationChannel.EMAIL,
+        template_code="payment.failed",
+        status=NotificationStatus.PENDING,
+        attempt_count=0,
+        last_attempt_at=None,
+        last_error=None,
+    )
+    service = _service()
+
+    history = service.history(db_session, reference)
+
+    assert len(history) == 1
+    entry = history[0]
+    assert set(entry) == {"id", "kind", "channels"}
+    assert entry["id"] == str(notice_id)
+    assert entry["id"] != str(sms_row.id)
+    assert entry["id"] != str(push_row.id)
+    assert entry["kind"] == "payment.failed"
+
+    channels = {channel["channel"]: channel for channel in entry["channels"]}
+    assert len(entry["channels"]) == 3
+    assert set(channels) == {"SMS", "PUSH", "EMAIL"}
+    assert set(channels["SMS"]) == {
+        "channel",
+        "status",
+        "attempts",
+        "last_attempt_at",
+        "last_error",
+    }
+    assert channels["SMS"]["channel"] == "SMS"
+    assert channels["SMS"]["status"] == "SENT"
+    assert channels["SMS"]["attempts"] == 2
+    _assert_iso_datetime(channels["SMS"]["last_attempt_at"], last_attempt)
+    assert channels["SMS"]["last_error"] is None
+    assert channels["PUSH"]["channel"] == "PUSH"
+    assert channels["PUSH"]["status"] == "PENDING"
+    assert channels["PUSH"]["attempts"] == 1
+    _assert_iso_datetime(channels["PUSH"]["last_attempt_at"], NOW)
+    assert channels["PUSH"]["last_error"] == "RuntimeError: push down"
+    assert channels["EMAIL"]["channel"] == "EMAIL"
+    assert channels["EMAIL"]["status"] == "PENDING"
+    assert channels["EMAIL"]["attempts"] == 0
+    assert channels["EMAIL"]["last_attempt_at"] is None
+    assert channels["EMAIL"]["last_error"] is None
+
+
+def test_history_filters_notifications_by_supplied_reference(db_session):
+    reference = uuid4()
+    other_reference = uuid4()
+    notice_id = uuid4()
+    other_notice_id = uuid4()
+    _seed_notification(
+        db_session,
+        notice_id=notice_id,
+        reference=reference,
+        channel=NotificationChannel.SMS,
+    )
+    _seed_notification(
+        db_session,
+        notice_id=other_notice_id,
+        reference=other_reference,
+        channel=NotificationChannel.SMS,
+    )
+    service = _service()
+
+    history = service.history(db_session, reference)
+
+    assert [entry["id"] for entry in history] == [str(notice_id)]
+    assert service.history(db_session, uuid4()) == []
+
+
+def test_history_keeps_distinct_notices_with_same_reference_separate(db_session):
+    reference = uuid4()
+    first_notice_id = uuid4()
+    second_notice_id = uuid4()
+    _seed_notification(
+        db_session,
+        notice_id=first_notice_id,
+        reference=reference,
+        channel=NotificationChannel.SMS,
+        template_code="payment.unknown",
+        attempt_count=0,
+        last_attempt_at=None,
+    )
+    _seed_notification(
+        db_session,
+        notice_id=first_notice_id,
+        reference=reference,
+        channel=NotificationChannel.PUSH,
+        template_code="payment.unknown",
+        status=NotificationStatus.SENT,
+        attempt_count=1,
+        last_attempt_at=NOW,
+        next_retry_at=None,
+    )
+    _seed_notification(
+        db_session,
+        notice_id=second_notice_id,
+        reference=reference,
+        channel=NotificationChannel.SMS,
+        template_code="payment.completed",
+        status=NotificationStatus.SENT,
+        attempt_count=1,
+        last_attempt_at=NOW,
+        next_retry_at=None,
+    )
+    service = _service()
+
+    history = service.history(db_session, reference)
+
+    assert len(history) == 2
+    entries = {entry["id"]: entry for entry in history}
+    assert set(entries) == {str(first_notice_id), str(second_notice_id)}
+    assert entries[str(first_notice_id)]["kind"] == "payment.unknown"
+    assert {channel["channel"] for channel in entries[str(first_notice_id)]["channels"]} == {
+        "SMS",
+        "PUSH",
+    }
+    assert entries[str(second_notice_id)]["kind"] == "payment.completed"
+    assert [channel["channel"] for channel in entries[str(second_notice_id)]["channels"]] == ["SMS"]
