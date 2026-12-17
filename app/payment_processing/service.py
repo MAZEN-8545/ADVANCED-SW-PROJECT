@@ -5,6 +5,7 @@ import logging
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,6 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.biller_integration.callbacks import record_callback
 from app.shared.audit import record_audit
 
 from .config import PaymentRules
@@ -32,6 +34,16 @@ from .state import PaymentState, PaymentStatus
 log = logging.getLogger(__name__)
 S = PaymentStatus
 CENT = Decimal("0.01")
+
+
+class CallbackOutcome(StrEnum):
+    """Customer-visible acknowledgement for an authenticated biller callback."""
+
+    APPLIED = "APPLIED"
+    DUPLICATE_IGNORED = "DUPLICATE_IGNORED"
+    RECORDED_PAYMENT_NOT_FOUND = "RECORDED_PAYMENT_NOT_FOUND"
+
+
 MAX_MONEY = Decimal("999999999999.99")
 RESULT_STATES = {S.SENT_TO_BILLER, S.UNKNOWN}
 AUDIT_ACTIONS = {
@@ -434,6 +446,45 @@ class PaymentService:
             payment = self.get_payment(session, reference, lock=True)
             self.apply_result(session, payment, biller_code, result, source)
             return payment
+
+    def process_callback(
+        self,
+        reference: str,
+        biller_code: str,
+        result: BillerResult,
+        payload: dict,
+    ) -> CallbackOutcome:
+        """Record a raw callback once and apply its result in one owned transaction."""
+        with self.sessions.begin() as session:
+            record = record_callback(
+                session,
+                biller_code=biller_code,
+                external_ref=result.biller_ref or "",
+                paylink_reference=reference,
+                status=result.status.value,
+                payload=payload,
+            )
+            if not record.inserted:
+                return CallbackOutcome.DUPLICATE_IGNORED
+            try:
+                payment_reference = UUID(reference)
+            except ValueError:
+                log.warning("Callback payment not found: ref=%s", reference)
+                return CallbackOutcome.RECORDED_PAYMENT_NOT_FOUND
+            payment = session.get(Payment, payment_reference, with_for_update=True)
+            if payment is None:
+                log.warning("Callback payment not found: ref=%s", reference)
+                return CallbackOutcome.RECORDED_PAYMENT_NOT_FOUND
+            if result.payment_ref != str(payment_reference):
+                result = BillerResult(
+                    str(payment_reference),
+                    result.status,
+                    result.biller_ref,
+                    result.error_code,
+                    result.reason,
+                )
+            self.apply_result(session, payment, biller_code, result, "callback")
+            return CallbackOutcome.APPLIED
 
     def apply_result(
         self,

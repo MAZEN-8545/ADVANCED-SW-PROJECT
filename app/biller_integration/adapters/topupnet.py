@@ -26,14 +26,17 @@ class TopUpNetAdapter(BillerAdapter):
         base_url: str,
         timeout_s: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        callback_url: str | None = None,
     ) -> None:
         super().__init__(timeout_s)
         self.base_url = base_url.rstrip("/")
         self.transport = transport
+        self.callback_url = callback_url
 
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Submit a recharge and translate the initial response."""
-        if not request.callback_url:
+        callback_url = (request.callback_url or "").strip() or (self.callback_url or "").strip()
+        if not callback_url:
             return BillerResult(
                 request.payment_ref,
                 BillerStatus.FAILED,
@@ -45,7 +48,7 @@ class TopUpNetAdapter(BillerAdapter):
             "phone_number": request.customer_identifier,
             "amount": f"{request.amount:.2f}",
             "currency": "EGP",
-            "callback_url": request.callback_url,
+            "callback_url": callback_url,
         }
         async with httpx.AsyncClient(timeout=None, transport=self.transport) as client:
             response = await client.post(f"{self.base_url}/v1/recharges", json=payload)

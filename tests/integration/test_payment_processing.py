@@ -679,7 +679,11 @@ async def test_callback_wins_concurrent_requery_without_duplicate_capture(
             callbacks = await asyncio.gather(
                 *(client.post(endpoint, json=callback, headers=signed) for _ in range(2))
             )
-            assert all(response.json() == {"acknowledged": True} for response in callbacks)
+            assert all(response.status_code == 200 for response in callbacks)
+            assert sorted(response.json()["result"] for response in callbacks) == [
+                "APPLIED",
+                "DUPLICATE_IGNORED",
+            ]
         finally:
             env.biller.allow_query.set()
             await query
@@ -694,7 +698,6 @@ async def test_callback_wins_concurrent_requery_without_duplicate_capture(
             "payment.unknown",
         ]
         assert [e["source"] for e in support["events"] if e["kind"] == "BILLER_RESULT_IGNORED"] == [
-            "callback",
             "requery",
         ]
 
