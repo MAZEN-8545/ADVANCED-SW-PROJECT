@@ -151,6 +151,26 @@ class RecordingSession:
         self.executed.append(statement)
 
 
+class EmptyScalarResult:
+    def all(self):
+        return []
+
+
+class StatementRecordingSession:
+    """Minimal session double capturing SELECT statements passed to ``scalars``."""
+
+    def __init__(self) -> None:
+        self.statements: list[object] = []
+        self.flush_calls = 0
+
+    def scalars(self, statement):
+        self.statements.append(statement)
+        return EmptyScalarResult()
+
+    def flush(self) -> None:
+        self.flush_calls += 1
+
+
 @pytest.fixture()
 def db_session():
     """Isolated in-memory SQLite session, matching the project's unit-test convention."""
@@ -545,6 +565,69 @@ def test_enqueue_rejects_naive_clock_timestamp():
         service.enqueue(session, _notice())
 
     assert session.executed == []
+
+
+def test_dispatch_due_selects_due_notifications_with_for_update_skip_locked_on_postgresql():
+    session = StatementRecordingSession()
+    service = _service()
+
+    service.dispatch_due(session, now=NOW)
+
+    assert len(session.statements) == 1
+    statement_sql = str(session.statements[0].compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in statement_sql
+    assert "SKIP LOCKED" in statement_sql
+
+
+def test_dispatch_due_locking_applies_only_to_notification_selection_query():
+    session = StatementRecordingSession()
+    service = _service()
+
+    service.dispatch_due(session, now=NOW)
+
+    assert len(session.statements) == 1
+    statement_sql = str(session.statements[0].compile(dialect=postgresql.dialect()))
+    assert "FROM notifications" in statement_sql
+    assert statement_sql.count("FOR UPDATE") == 1
+    assert statement_sql.count("SKIP LOCKED") == 1
+
+
+def test_dispatch_due_locked_selection_preserves_filters_ordering_and_batch_limit():
+    session = StatementRecordingSession()
+    service = _service()
+
+    service.dispatch_due(session, now=NOW, limit=17)
+
+    assert len(session.statements) == 1
+    statement_sql = str(
+        session.statements[0].compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert "FROM notifications" in statement_sql
+    assert "WHERE notifications.status = 'PENDING'" in statement_sql
+    assert "notifications.next_retry_at <= '2026-12-17 12:00:00+00:00'" in statement_sql
+    assert "ORDER BY notifications.next_retry_at, notifications.id" in statement_sql
+    assert "LIMIT 17" in statement_sql
+
+
+def test_dispatch_due_locked_selection_excludes_terminal_statuses():
+    session = StatementRecordingSession()
+    service = _service()
+
+    service.dispatch_due(session, now=NOW)
+
+    assert len(session.statements) == 1
+    statement_sql = str(
+        session.statements[0].compile(
+            dialect=postgresql.dialect(),
+            compile_kwargs={"literal_binds": True},
+        )
+    )
+    assert "notifications.status = 'PENDING'" in statement_sql
+    assert "SENT" not in statement_sql
+    assert "UNDELIVERED" not in statement_sql
 
 
 def test_dispatch_due_selects_only_pending_notifications_due_at_or_before_now(db_session):
