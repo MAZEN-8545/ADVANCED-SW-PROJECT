@@ -22,7 +22,8 @@ class EnglishTemplateRenderer:
             case "payment.completed":
                 return f"Your payment {context.reference} was successful."
             case "payment.failed":
-                reason = (context.reason or "").strip() or FALLBACK_FAILURE_REASON #This prevents customers from receiving an empty reason or the word None 
+                # Avoid showing customers an empty reason or the word "None".
+                reason = (context.reason or "").strip() or FALLBACK_FAILURE_REASON
                 return (
                     f"Your payment {context.reference} failed. Reason: {reason}. "
                     "Your funds have been returned."

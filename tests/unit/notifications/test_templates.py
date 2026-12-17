@@ -42,10 +42,7 @@ def test_payment_completed_renders_success_message():
     renderer = EnglishTemplateRenderer()
     context = TemplateContext(reference="PL-100")
 
-    assert (
-        renderer.render("payment.completed", context)
-        == "Your payment PL-100 was successful."
-    )
+    assert renderer.render("payment.completed", context) == "Your payment PL-100 was successful."
 
 
 def test_payment_failed_renders_reason_and_refund():
@@ -93,9 +90,7 @@ def test_payment_unknown_renders_processing_message():
         ("payment.unknown", "biller confirmation timed out"),
     ],
 )
-def test_technical_reasons_never_appear_in_completed_or_unknown_messages(
-    template_code, reason
-):
+def test_technical_reasons_never_appear_in_completed_or_unknown_messages(template_code, reason):
     renderer = EnglishTemplateRenderer()
     context = TemplateContext(reference="PL-104", reason=reason)
 
