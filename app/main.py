@@ -12,6 +12,7 @@ from app.accounts_wallet.errors import WalletError
 from app.biller_catalog.api import catalog_error_handler
 from app.biller_catalog.api import router as catalog_router
 from app.biller_catalog.errors import CatalogError
+from app.notifications.worker import NotificationWorker
 from app.payment_processing import PaymentError, PaymentService
 from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
@@ -43,19 +44,23 @@ def health(response: Response, session: DbSession) -> dict:
 def create_app(
     payment_service: PaymentService | None = None,
     auth: AuthPort | None = None,
+    notification_worker: NotificationWorker | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        if payment_service is None:
-            yield
-            return
-        task = asyncio.create_task(PaymentWorker(payment_service).run())
+        tasks = []
+        if payment_service is not None:
+            tasks.append(asyncio.create_task(PaymentWorker(payment_service).run()))
+        if notification_worker is not None:
+            tasks.append(asyncio.create_task(notification_worker.run()))
         try:
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with suppress(asyncio.CancelledError):
+                    await task
 
     application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
     application.state.payment_service = payment_service
