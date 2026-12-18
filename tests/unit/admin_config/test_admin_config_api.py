@@ -98,10 +98,7 @@ def api_env():
 
     application.dependency_overrides[get_session] = override
     admin_id = uuid4()
-    tokens = {
-        role: auth.issue(uuid4(), role)
-        for role in ("customer", "agent", "support", "admin")
-    }
+    tokens = {role: auth.issue(uuid4(), role) for role in ("customer", "agent", "support", "admin")}
     tokens["admin"] = auth.issue(admin_id, "admin")
     with TestClient(application, raise_server_exceptions=False) as client:
         yield SimpleNamespace(
