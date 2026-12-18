@@ -61,7 +61,7 @@ def _upgrade_calls(path: Path) -> list[tuple[str, str | None, str | None]]:
     return calls
 
 
-def test_migration_chain_is_linear_with_0011_as_the_only_head():
+def test_migration_chain_is_linear_with_0012_as_the_only_head():
     revisions = _revisions()
 
     assert set(revisions) == {
@@ -76,6 +76,7 @@ def test_migration_chain_is_linear_with_0011_as_the_only_head():
         "0009",
         "0010",
         "0011",
+        "0012",
     }
     assert revisions["0005"]["down_revision"] == "0004"
     assert revisions["0006"]["down_revision"] == "0005"
@@ -84,10 +85,11 @@ def test_migration_chain_is_linear_with_0011_as_the_only_head():
     assert revisions["0009"]["down_revision"] == "0008"
     assert revisions["0010"]["down_revision"] == "0009"
     assert revisions["0011"]["down_revision"] == "0010"
+    assert revisions["0012"]["down_revision"] == "0011"
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0011"}
+    assert heads == {"0012"}
 
 
 def test_migration_0009_seeds_the_fixed_platform_account_and_wallet():

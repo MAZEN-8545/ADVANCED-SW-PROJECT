@@ -17,6 +17,9 @@ from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
 from app.payment_processing.contracts import AuthPort
 from app.payment_processing.retries import PaymentWorker
+from app.reconciliation import ReconciliationError, ReconciliationService
+from app.reconciliation.api import reconciliation_error_handler
+from app.reconciliation.api import router as reconciliation_router
 from app.shared.config import get_settings
 from app.shared.db import get_session
 
@@ -43,6 +46,7 @@ def health(response: Response, session: DbSession) -> dict:
 def create_app(
     payment_service: PaymentService | None = None,
     auth: AuthPort | None = None,
+    reconciliation_service: ReconciliationService | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -60,14 +64,17 @@ def create_app(
     application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
     application.state.payment_service = payment_service
     application.state.auth = auth
+    application.state.reconciliation_service = reconciliation_service
     application.get("/health", tags=["system"])(health)
     application.add_exception_handler(PaymentError, payment_error_handler)
     application.add_exception_handler(WalletError, wallet_error_handler)
     application.add_exception_handler(CatalogError, catalog_error_handler)
+    application.add_exception_handler(ReconciliationError, reconciliation_error_handler)
 
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)
+    application.include_router(reconciliation_router)
     return application
 
 
