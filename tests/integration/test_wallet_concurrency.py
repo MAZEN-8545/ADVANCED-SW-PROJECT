@@ -8,7 +8,11 @@ from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from app.accounts_wallet.errors import HoldStateError, InsufficientFundsError
+from app.accounts_wallet.errors import (
+    HoldStateError,
+    IdempotencyConflictError,
+    InsufficientFundsError,
+)
 from app.accounts_wallet.models import (
     Account,
     FundsHold,
@@ -375,3 +379,46 @@ def test_concurrent_agent_top_ups_cannot_overdraw_the_agent(wallet_postgres_env)
     assert top_up_count == 1
     assert agent_balance.available == Decimal("150.00")
     assert customer_balance.available == Decimal("350.00")
+
+
+def test_concurrent_same_idempotency_key_with_different_payload_conflicts(
+    wallet_postgres_env,
+):
+    sessions, wallet_id = wallet_postgres_env
+    with sessions() as session:
+        account_id = session.scalar(select(Wallet.account_id).where(Wallet.id == wallet_id))
+
+    barrier = Barrier(2)
+
+    def attempt(amount: str) -> tuple[str, str | None]:
+        try:
+            with sessions.begin() as session:
+                barrier.wait(timeout=10)
+                top_up = WalletService(session).top_up_by_card(
+                    account_id,
+                    amount=Decimal(amount),
+                    card_token="ok-pg-card",
+                    idempotency_key="pg-conflict-key",
+                )
+            return "created", str(top_up.id)
+        except IdempotencyConflictError:
+            return "conflict", None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(attempt, ["100.00", "250.00"]))
+
+    assert sorted(kind for kind, _value in results) == ["conflict", "created"]
+    created_id = next(value for kind, value in results if kind == "created")
+    with sessions() as session:
+        top_ups = list(session.scalars(select(WalletTopUp)))
+        assert len(top_ups) == 1
+        assert str(top_ups[0].id) == created_id
+        assert top_ups[0].amount in {Decimal("100.00"), Decimal("250.00")}
+        balance = WalletService(session).balances(wallet_id)
+        assert balance.available == Decimal("500.00") + top_ups[0].amount
+        audit_count = session.scalar(
+            select(func.count())
+            .select_from(AuditEntry)
+            .where(AuditEntry.action == "WALLET_TOP_UP_CARD")
+        )
+        assert audit_count == 1

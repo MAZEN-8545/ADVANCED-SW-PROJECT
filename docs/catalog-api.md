@@ -98,8 +98,44 @@ no SQL, constraint names or stack traces are returned.
 ## Verification scope
 
 The API tests use an isolated in-memory SQLite database with the shared audit table and
-a fake auth port. They cover public visibility and ordering, the full authorization
-matrix, CRUD and conflict paths, audit actor/transaction/no-failure behavior, route
-registration, and OpenAPI models and security. This feature adds no table, column,
-migration or Docker change; it relies on migration `0007` from the Catalog domain work.
-PostgreSQL integration was not run in the environment where this API was implemented.
+a fake auth port. They cover public visibility and ordering, the identifier-field
+invariant, the full authorization matrix, CRUD and conflict paths, audit
+actor/transaction/no-failure behavior, route registration, and OpenAPI models and
+security. This feature adds no table, column, migration or Docker change; it relies on
+migration `0007` from the Catalog domain work.
+
+PostgreSQL integration coverage lives in `tests/integration/test_biller_catalog.py` and
+runs only when `PAYLINK_TEST_DATABASE_URL` is set to a dedicated disposable database.
+Each test creates an isolated random schema and drops only that schema; these integration
+fixtures use `Base.metadata.create_all` for the Catalog tables plus `audit_log` rather than
+applying Alembic migrations. Seven tests passed against a separate disposable
+`postgres:16-bookworm` container on `127.0.0.1:55432` (database/user `paylink_test`), not
+the dev compose service or its volume. They verify:
+
+- migration `0007`-shape named constraints, indexes and `NUMERIC(14,2)` columns;
+- PostgreSQL enforcement of unique and check constraints, including service `public_id`
+  uniqueness across billers;
+- the identifier-field invariant and resolution round trip through the public catalog;
+- a concurrent duplicate biller race where the loser's caller-owned session remains usable,
+  releases a savepoint, recovers by creating another biller, and both audit rows persist;
+- catalog writes and audit rows committing together, and rolling back together when audit
+  writing fails.
+
+Migration `0007` itself is checked by migration unit tests, and CI runs
+`alembic upgrade head`; migration application was not part of the local schema-isolated
+integration run.
+
+### HC-8 and remaining gaps
+
+- **HC-8 (add a new biller without changing existing modules):** Catalog requires no code
+  change per biller; billers, services and input fields are runtime data. Unit and
+  PostgreSQL tests create multiple billers/services (`ELECTROCO`, `AQUACO`, `TOPUPNET`)
+  through the same service. Adapter registration remains teammate-owned in
+  `app/biller_integration/factory.py` (`_REGISTRY`) and `config/billers.yaml`; factory unit
+  tests cover registry/config validation and the existing adapters, but a fourth-biller
+  addition and proof that no file outside adapter, registration, configuration and tests
+  changes was not performed and remains a Biller Integration-owned verification gap.
+- **Validation pattern:** `validation_pattern` is stored and exposed but
+  `resolve_service`/`resolve_payable` does not evaluate it. The current docs do not promise
+  runtime regex enforcement; if Payment Processing expects enforcement, that is a
+  cross-module contract gap requiring approval rather than a Catalog-only change.
