@@ -49,9 +49,9 @@ Request models forbid unknown keys. A client cannot send `id`, `created_at`,
 
 ## Authorization
 
-Authentication is the injected `AuthPort` seam used by the other modules: the app
-reads `application.state.auth`, and tests provide a fake through `create_app(auth=...)`.
-Writes require a valid bearer token whose `Principal.role` is `admin`:
+Authentication is the shared `TokenAuth` bearer-token provider bound to
+`application.state.auth` (or an injected `AuthPort` through `create_app(auth=...)`
+in tests). Writes require a valid bearer token whose `Principal.role` is `admin`:
 
 | Situation | Response |
 | --- | --- |
@@ -130,11 +130,18 @@ integration run.
 - **HC-8 (add a new biller without changing existing modules):** Catalog requires no code
   change per biller; billers, services and input fields are runtime data. Unit and
   PostgreSQL tests create multiple billers/services (`ELECTROCO`, `AQUACO`, `TOPUPNET`)
-  through the same service. Adapter registration remains teammate-owned in
-  `app/biller_integration/factory.py` (`_REGISTRY`) and `config/billers.yaml`; factory unit
-  tests cover registry/config validation and the existing adapters, but a fourth-biller
-  addition and proof that no file outside adapter, registration, configuration and tests
-  changes was not performed and remains a Biller Integration-owned verification gap.
+  through the same service. Adding a fourth biller is verified end-to-end by
+  `tests/hard_cases/test_hc8_add_biller.py`: a throwaway `DEMOCO` adapter registers in
+  `app/biller_integration/factory.py` (`_REGISTRY`), gets one `config/billers.yaml` entry
+  and one fee rule in `config/business_rules.yaml` (keyed by service `public_id` or biller
+  code; without it `FeeService.quote` raises `ValueError: no fee rule...`), and the test
+  proves Payment Processing inquiry and payment reach it through the real
+  `BillerGateway`/`PaymentService`. `BillerGateway` implements all four `BillerPort`
+  operations (`inquire`, `pay`, `query_status`, `verify_callback`); `query_status` and
+  callback verification are biller-agnostic and fail closed/UNKNOWN by default. The
+  gateway and composition root (and the factory's `callback_url` handling) contain no
+  biller-specific branching, so only the adapter file, registry entry, configuration and
+  tests change.
 - **Validation pattern:** `validation_pattern` is stored and exposed but
   `resolve_service`/`resolve_payable` does not evaluate it. The current docs do not promise
   runtime regex enforcement; if Payment Processing expects enforcement, that is a

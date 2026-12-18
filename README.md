@@ -12,6 +12,23 @@ docker compose up --build
 
 Then open http://localhost:8000/health and http://localhost:8000/docs.
 
+`AUTH_TOKEN_SECRET` is supplied by `docker-compose.yml` (dev-only). A customer or
+agent gets a bearer token from `POST /auth/token` using their registered phone
+number:
+
+```
+curl -s -X POST localhost:8000/accounts/customers \
+  -H 'Content-Type: application/json' \
+  -d '{"phone_number":"01000000001","display_name":"Demo"}'
+curl -s -X POST localhost:8000/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"phone_number":"01000000001"}'
+```
+
+Mint a staff/admin token inside the container with
+`docker compose exec app python scripts/issue_token.py --role admin`. See
+[Authentication status](docs/payment-api.md#owner-bindings) for details.
+
 For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md). For public catalog reads and admin-only catalog writes, see [Biller Catalog API](docs/catalog-api.md). For customer verification upgrades, support/admin account blocking and the Accounts & Wallet boundary, see [Accounts & Wallet API](docs/accounts-wallet-api.md).
 
 ## Layout

@@ -6,22 +6,27 @@ import json
 import os
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from app.biller_integration import factory
-from app.biller_integration.base import BillerRequest, BillerResult
+from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
 from app.biller_integration.callbacks import (
     CALLBACK_SIGNATURE_HEADER,
     verify_callback_signature,
 )
-
-if TYPE_CHECKING:
-    from app.payment_processing.contracts import PayableService
+from app.payment_processing.contracts import InquiryRefused, PayableService
 
 
-def get_adapter(biller_code: str, config: dict[str, Any]):
+def get_adapter(
+    biller_code: str,
+    config: Mapping[str, Any],
+    *,
+    transport: object | None = None,
+):
     """Resolve the configured adapter for a biller code."""
-    return factory.get_adapter(biller_code, config)
+    if transport is None:
+        return factory.get_adapter(biller_code, config)
+    return factory.get_adapter(biller_code, config, transport=transport)
 
 
 class BillerGateway:
@@ -31,12 +36,26 @@ class BillerGateway:
         self,
         config: Mapping[str, Any],
         environ: Mapping[str, str] | None = None,
+        *,
+        transport: object | None = None,
     ) -> None:
+        if not isinstance(config, Mapping):
+            raise ValueError("biller configuration must be a mapping")
         self.config = config
         self.environ = environ
+        self._transport = transport
+        self._adapters: dict[str, Any] = {}
 
     def _adapter(self, biller_code: str):
-        return get_adapter(biller_code, self.config)
+        key = biller_code.strip().upper()
+        adapter = self._adapters.get(key)
+        if adapter is None:
+            if self._transport is None:
+                adapter = get_adapter(key, self.config)
+            else:
+                adapter = get_adapter(key, self.config, transport=self._transport)
+            self._adapters[key] = adapter
+        return adapter
 
     def _environment(self) -> Mapping[str, str]:
         return self.environ if self.environ is not None else os.environ
@@ -137,7 +156,12 @@ class BillerGateway:
     async def inquire(self, service: PayableService) -> Decimal:
         """Dispatch inquiry for the service's biller."""
         adapter = self._adapter(service.biller_code)
-        return await adapter.inquire(service)  # type: ignore[return-value]
+        result = await adapter.inquire(service)
+        if isinstance(result, BillerResult):
+            if result.status is BillerStatus.FAILED:
+                raise InquiryRefused(result.reason or "the biller refused the inquiry")
+            raise RuntimeError(result.reason or "biller inquiry unavailable")
+        return result
 
     async def pay(self, biller_code: str, request: BillerRequest) -> BillerResult:
         """Dispatch payment for the biller code."""

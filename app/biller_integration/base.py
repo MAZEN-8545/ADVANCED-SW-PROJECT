@@ -55,11 +55,12 @@ def _unknown_result(payment_ref: str, reason: str) -> BillerResult:
 class BillerAdapter(ABC):
     """Base interface hiding biller-specific communication.
 
-    Subclasses overriding __init__ must call super().__init__(timeout_s).
+    Subclasses overriding __init__ must call ``super().__init__(timeout_s, callback_url)``.
     """
 
-    def __init__(self, timeout_s: float = 10.0):
+    def __init__(self, timeout_s: float = 10.0, callback_url: str | None = None):
         self.timeout_s = timeout_s
+        self.callback_url = callback_url
 
     async def pay(self, request: BillerRequest) -> BillerResult:
         """Execute payment; timeouts and adapter errors become UNKNOWN."""

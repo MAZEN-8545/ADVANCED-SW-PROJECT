@@ -22,6 +22,8 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       DATABASE_URL: postgresql+psycopg://paylink:paylink_dev_only@localhost:5432/paylink
+      # Concurrency and schema-isolated suites skip unless this is set.
+      PAYLINK_TEST_DATABASE_URL: postgresql+psycopg://paylink:paylink_dev_only@localhost:5432/paylink
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

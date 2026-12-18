@@ -24,15 +24,27 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.accounts_wallet import models as wallet_models  # noqa: F401
 from app.accounts_wallet.adapter import WalletAdapter
+from app.accounts_wallet.fee_ledger import FeeLedgerAdapter
 from app.accounts_wallet.models import (
+    PLATFORM_ACCOUNT_ID,
     FundsHold,
     HoldStatus,
     LedgerEntry,
     LedgerEntryType,
+    Platform,
     Wallet,
 )
 from app.accounts_wallet.service import WalletService
 from app.biller_integration.base import BillerResult, BillerStatus
+from app.fees_commissions import models as fee_models  # noqa: F401
+from app.fees_commissions.cache import FeeConfigCache
+from app.fees_commissions.repository import FeeConfigRepository
+from app.fees_commissions.service import ConfiguredFeeService
+from app.fraud_checks import models as fraud_models  # noqa: F401
+from app.fraud_checks.cache import FraudConfigCache
+from app.fraud_checks.configured import ConfiguredFraudService
+from app.fraud_checks.models import FraudAttempt
+from app.fraud_checks.repository import FraudConfigRepository
 from app.main import create_app
 from app.payment_processing import models as payment_models  # noqa: F401
 from app.payment_processing.config import PaymentRules
@@ -50,6 +62,22 @@ class FakeCatalog:
     def payable(self, _session, service_id, fields):
         if service_id != "electroco-prepaid" or "meter_number" not in fields:
             raise AssertionError("HC-4 test only uses the configured inquiry")
+        return PayableService(
+            service_id=service_id,
+            biller_code="ELECTROCO",
+            customer_identifier=fields["meter_number"],
+            customer_sets_amount=False,
+        )
+
+
+class ElectricityCatalog:
+    """Paid-service key matching the default electricity fee rule in business_rules.yaml."""
+
+    __test__ = False
+
+    def payable(self, _session, service_id, fields):
+        if service_id != "electricity" or "meter_number" not in fields:
+            raise AssertionError("HC-4 real-adapter test only uses electricity")
         return PayableService(
             service_id=service_id,
             biller_code="ELECTROCO",
@@ -136,6 +164,73 @@ def hc4_postgres_env():
             wallet=WalletAdapter(),
             fraud=NoFraud(),
             fees=FixedFees(),
+            billers=biller,
+            notifications=NoNotifications(),
+        )
+        service = PaymentService(sessions, ports, PaymentRules.load())
+        application = create_app(payment_service=service, auth=auth)
+
+        def override():
+            with sessions() as session:
+                yield session
+
+        application.dependency_overrides[get_session] = override
+        yield SimpleNamespace(
+            application=application,
+            sessions=sessions,
+            auth=auth,
+            biller=biller,
+        )
+    finally:
+        if application is not None:
+            application.dependency_overrides.clear()
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
+@pytest.fixture
+def hc4_real_adapters_postgres_env():
+    database_url = os.getenv("PAYLINK_TEST_DATABASE_URL") or os.getenv("DATABASE_URL")
+    if not database_url:
+        pytest.skip(
+            "Set PAYLINK_TEST_DATABASE_URL to a disposable PostgreSQL database "
+            "to run the HC-4 real-adapter acceptance test"
+        )
+
+    schema = f"hc4_real_adapters_{uuid4().hex}"
+    admin = create_engine(database_url)
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    engine = create_engine(
+        database_url,
+        connect_args={"options": f"-csearch_path={schema}"},
+    )
+    sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    application = None
+    try:
+        Base.metadata.create_all(engine)
+        with sessions.begin() as session:
+            platform = Platform(id=PLATFORM_ACCOUNT_ID, display_name="PayLink Platform")
+            session.add(platform)
+            session.flush()
+            session.add(Wallet(account_id=platform.id, currency="EGP"))
+
+        auth = TokenAuth(secrets.token_urlsafe(48), ttl_seconds=300)
+        biller = BarrierBiller()
+        fraud_repository = FraudConfigRepository()
+        fee_repository = FeeConfigRepository()
+        ports = PaymentPorts(
+            auth=auth,
+            catalog=ElectricityCatalog(),
+            wallet=WalletAdapter(),
+            fraud=ConfiguredFraudService(fraud_repository, FraudConfigCache(fraud_repository)),
+            fees=ConfiguredFeeService(
+                fee_repository,
+                FeeConfigCache(fee_repository),
+                ledger=FeeLedgerAdapter(),
+            ),
             billers=biller,
             notifications=NoNotifications(),
         )
@@ -374,3 +469,130 @@ async def test_hc4_two_simultaneous_payments_from_one_wallet_never_overdraw(hc4_
         )
         assert rejected_payment.reference == UUID(loser["reference"])
         assert rejected_payment.created_at is not None
+
+
+@pytest.mark.asyncio
+async def test_hc4_real_fraud_and_fees_adapters_never_overdraw(hc4_real_adapters_postgres_env):
+    """Same concurrent-payment race through the configured Fraud and Fees adapters.
+
+    Fraud Checks reads limits and writes FraudAttempt rows under the same payer lock;
+    Fees reads the configured tariff and settles fee income to the platform wallet.
+    """
+    env = hc4_real_adapters_postgres_env
+    async with _client(env) as client:
+        registered = await client.post(
+            "/accounts/customers",
+            json={"phone_number": "01000000778", "display_name": "HC4 Real Adapters"},
+        )
+        assert registered.status_code == 201, registered.text
+        customer_id = UUID(registered.json()["id"])
+        headers = _auth_headers(env.auth.issue(customer_id, "customer"))
+
+        funded = await client.post(
+            "/wallet/top-ups/card",
+            headers={**headers, "Idempotency-Key": "hc4-real-funding"},
+            json={"amount": "352.50", "card_token": "ok-hc4-real"},
+        )
+        assert funded.status_code == 201, funded.text
+
+        quoted = await client.post(
+            "/api/payments/inquiries",
+            headers=headers,
+            json={
+                "service_id": "electricity",
+                "fields": {"meter_number": "12345678"},
+            },
+        )
+        assert quoted.status_code == 201, quoted.text
+        inquiry = quoted.json()
+        assert inquiry["amount"] == "350.00"
+        assert inquiry["fee"] == "2.50"
+        assert inquiry["total"] == "352.50"
+
+        env.biller.inquiry_barrier = asyncio.Barrier(2)
+        payment_body = {"inquiry_reference": inquiry["reference"]}
+        responses = await asyncio.gather(
+            client.post(
+                "/api/payments",
+                headers={**headers, "Idempotency-Key": "hc4-real-payment-a"},
+                json=payment_body,
+            ),
+            client.post(
+                "/api/payments",
+                headers={**headers, "Idempotency-Key": "hc4-real-payment-b"},
+                json=payment_body,
+            ),
+        )
+
+    assert all(response.status_code == 200 for response in responses), [
+        response.text for response in responses
+    ]
+    statuses = sorted(response.json()["status"] for response in responses)
+    assert statuses == ["Completed", "Rejected"]
+    winner_body = next(
+        response.json() for response in responses if response.json()["status"] == "Completed"
+    )
+    loser_body = next(
+        response.json() for response in responses if response.json()["status"] == "Rejected"
+    )
+    winner, loser = winner_body, loser_body
+    assert loser["reason"] == "insufficient funds"
+    assert env.biller.inquiry_waits == 2
+    assert len(env.biller.pay_calls) == 1
+    assert env.biller.pay_calls[0][1] == winner["reference"]
+
+    with env.sessions() as session:
+        wallet = session.scalar(select(Wallet).where(Wallet.account_id == customer_id))
+        assert wallet is not None
+        payments = list(session.scalars(select(Payment).where(Payment.payer_id == customer_id)))
+        assert len(payments) == 2
+        assert {payment.idempotency_key for payment in payments} == {
+            "hc4-real-payment-a",
+            "hc4-real-payment-b",
+        }
+
+        attempts = list(session.scalars(select(FraudAttempt)))
+        assert len(attempts) == 2
+        assert {str(attempt.reference) for attempt in attempts} == {
+            winner["reference"],
+            loser["reference"],
+        }
+        assert all(attempt.payer_id == customer_id for attempt in attempts)
+        assert all(attempt.amount == Decimal("350.00") for attempt in attempts)
+        assert all(attempt.rejection_reason is None for attempt in attempts)
+
+        holds = list(session.scalars(select(FundsHold).where(FundsHold.wallet_id == wallet.id)))
+        assert len(holds) == 1
+        assert str(holds[0].payment_reference) == winner["reference"]
+        assert holds[0].amount == Decimal("352.50")
+        assert holds[0].status is HoldStatus.CAPTURED
+
+        ledger = list(
+            session.scalars(
+                select(LedgerEntry)
+                .where(LedgerEntry.wallet_id == wallet.id)
+                .order_by(LedgerEntry.created_at, LedgerEntry.id)
+            )
+        )
+        assert loser["reference"] not in [entry.reference for entry in ledger]
+        assert [entry.reference for entry in ledger].count(winner["reference"]) == 2
+        running_available = Decimal("0.00")
+        running_held = Decimal("0.00")
+        for entry in ledger:
+            running_available += entry.available_delta
+            running_held += entry.held_delta
+            assert running_available >= 0
+            assert running_held >= 0
+        assert running_available == Decimal("0.00")
+        assert running_held == Decimal("0.00")
+        balances = WalletService(session).balances(wallet.id)
+        assert balances.available == Decimal("0.00")
+        assert balances.held == Decimal("0.00")
+
+        platform_wallet = session.scalar(
+            select(Wallet).where(Wallet.account_id == PLATFORM_ACCOUNT_ID)
+        )
+        assert platform_wallet is not None
+        platform_balances = WalletService(session).balances(platform_wallet.id)
+        assert platform_balances.available == Decimal("2.50")
+        assert platform_balances.held == Decimal("0.00")

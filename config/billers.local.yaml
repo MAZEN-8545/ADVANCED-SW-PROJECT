@@ -14,3 +14,4 @@ billers:
   TOPUPNET:
     base_url: "http://localhost:9003"
     timeout_s: 10.0
+    callback_secret: "dev-topupnet-callback-secret"

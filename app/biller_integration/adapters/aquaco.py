@@ -35,8 +35,9 @@ class AquaCoAdapter(BillerAdapter):
         base_url: str,
         timeout_s: float = 10.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        callback_url: str | None = None,
     ) -> None:
-        super().__init__(timeout_s)
+        super().__init__(timeout_s, callback_url)
         self.base_url = base_url.rstrip("/")
         self.transport = transport
 

@@ -7,11 +7,10 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer
 from sqlalchemy.orm import Session
 
-from app.payment_processing.contracts import AuthPort, Principal
+from app.shared.auth import Support
 from app.shared.db import get_session
 
 from .errors import (
@@ -29,7 +28,6 @@ from .models import (
 from .service import ReconciliationService
 
 router = APIRouter(prefix="/api/support", tags=["reconciliation"])
-bearer = HTTPBearer(auto_error=False)
 
 SessionDep = Annotated[Session, Depends(get_session)]
 
@@ -53,29 +51,6 @@ def reconciliation_error_handler(_request: Request, error: ReconciliationError) 
     return JSONResponse(status_code=status_code, content={"detail": str(error)})
 
 
-def get_auth(request: Request) -> AuthPort:
-    auth = getattr(request.app.state, "auth", None)
-    if auth is None:
-        raise HTTPException(503, "authentication is not configured")
-    return auth
-
-
-def get_principal(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    auth: Annotated[AuthPort, Depends(get_auth)],
-) -> Principal:
-    principal = auth.authenticate(credentials.credentials) if credentials else None
-    if principal is None:
-        raise HTTPException(401, "authentication required", headers={"WWW-Authenticate": "Bearer"})
-    return principal
-
-
-def support_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "support":
-        raise HTTPException(403, "support role required")
-    return principal
-
-
 def get_service(request: Request) -> ReconciliationService:
     service = getattr(request.app.state, "reconciliation_service", None)
     if service is not None:
@@ -86,7 +61,6 @@ def get_service(request: Request) -> ReconciliationService:
     return ReconciliationService(payments)
 
 
-Support = Annotated[Principal, Depends(support_only)]
 Service = Annotated[ReconciliationService, Depends(get_service)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]

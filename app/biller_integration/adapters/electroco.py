@@ -43,8 +43,9 @@ class ElectroCoAdapter(BillerAdapter):
         transport: httpx.AsyncBaseTransport | None = None,
         api_version: str = "v1",
         signature: str | None = None,
+        callback_url: str | None = None,
     ) -> None:
-        super().__init__(timeout_s)
+        super().__init__(timeout_s, callback_url)
 
         if api_version not in {"v1", "v2"}:
             raise ValueError(f"Unsupported ElectroCo API version: {api_version}")

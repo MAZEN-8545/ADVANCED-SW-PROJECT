@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -15,6 +16,13 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger(__name__)
 CallbackSender = Callable[[str, dict], Awaitable[None]]
 
+DEFAULT_CALLBACK_SECRET = "dev-topupnet-callback-secret"
+
+
+def callback_secret() -> str:
+    """Secret used to sign callbacks (env TOPUPNET_CALLBACK_SECRET overrides the dev key)."""
+    return os.environ.get("TOPUPNET_CALLBACK_SECRET", DEFAULT_CALLBACK_SECRET)
+
 
 async def send_callback(
     url: str,
@@ -24,9 +32,10 @@ async def send_callback(
     """POST a callback payload to PayLink with a raw-body HMAC signature."""
     content = json.dumps(body, separators=(",", ":")).encode("utf-8")
     headers = {"Content-Type": "application/json"}
-    if secret:
+    signing_secret = secret or callback_secret()
+    if signing_secret:
         headers["X-Callback-Signature"] = hmac.new(
-            secret.encode("utf-8"),
+            signing_secret.encode("utf-8"),
             content,
             hashlib.sha256,
         ).hexdigest()
