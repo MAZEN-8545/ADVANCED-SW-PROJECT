@@ -82,6 +82,15 @@ docker compose exec app python scripts/issue_token.py --role admin
 - The mock billers expose health checks in Compose and their control endpoints on
   ports `9001`-`9003`. The additive ElectroCo `POST /control/meters` and
   `POST /control/reset_state` endpoints support the NFR-2 load scenario.
+- Each mock biller exposes `GET /settlements/latest` in the common settlement CSV
+  format and supports the `settlement_mismatch` control mode; `POST /control/reset`
+  clears the override.
+- Run the nightly settlement download/import job inside the app environment:
+  `docker compose exec app python scripts/reconcile_settlements.py --date YYYY-MM-DD`
+  (omit `--biller` to reconcile every configured biller, or repeat `--biller CODE`).
+  It fetches `GET /settlements/latest`, commits one report per biller, and exits
+  non-zero if any biller download/reconciliation failed. Schedule it externally as a
+  nightly cron/Kubernetes CronJob; there is no in-process scheduler.
 
 ## 5. Upgrade procedure
 
@@ -121,8 +130,9 @@ integration fixtures create and drop disposable schemas.
   request (including a reason), or use the admin service methods in a reviewed
   maintenance script. Every write is versioned and audited.
 - **Mock state:** mock billers are in-memory. `POST /control/reset` resets failure
-  modes, and ElectroCo's `POST /control/reset_state` clears its recorded payments and
-  bulk meters. A container restart also clears in-memory mock state.
+  modes (including any settlement mismatch override), and ElectroCo's
+  `POST /control/reset_state` clears its recorded payments, settlement rows and bulk
+  meters. A container restart also clears in-memory mock state.
 
 ## 7. Production notes and known limitations
 
@@ -132,10 +142,10 @@ integration fixtures create and drop disposable schemas.
 - SMS and Push use simulated providers in this phase; Email is interface-only. See
   [ADR 005](adr/005-notifications-template-and-delivery-contract.md) for pending
   team approvals.
-- The mock biller settlement CSV endpoint (`GET /settlements/latest`) is documented
-  as a contract but is not implemented in the current mock servers; reconciliation
-  accepts a CSV through its support upload route. See
-  [mock biller contracts](mock-billers.md).
+- Mock biller settlement CSV endpoints are implemented for ElectroCo, AquaCo and
+  TopUpNet, and `scripts/reconcile_settlements.py` downloads and reconciles them for
+  a nightly cron/Kubernetes CronJob. NetCo batch billing (US-37, optional) remains a
+  contract without a mock implementation; see [mock biller contracts](mock-billers.md).
 - No message broker is deployed. The transactional outbox plus worker polling is the
   current integration mechanism; broker choice remains open per ADR 002.
 - The NFR-2 k6 scenario is defined in

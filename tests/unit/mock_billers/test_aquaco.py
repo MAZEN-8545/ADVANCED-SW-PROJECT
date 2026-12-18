@@ -1,3 +1,5 @@
+import csv
+import io
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -5,6 +7,15 @@ import pytest
 import pytest_asyncio
 
 from mock_billers.aquaco import main
+
+HEADER = "biller_reference,paylink_reference,amount,status,paid_at"
+
+
+def settlement_rows(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text.splitlines()[0] == HEADER
+    return list(csv.DictReader(io.StringIO(response.text)))
 
 
 @pytest_asyncio.fixture
@@ -142,3 +153,91 @@ async def test_slow_mode(client, monkeypatch):
     assert response.status_code == 200
     assert get_field(response, "Result") == "SUCCESS"
     assert delays == [12]
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_paid_value_once(client):
+    payload = payment_xml("PAY-A-SETTLE-001", amount="100.00")
+    first = await client.post("/soap/payment", content=payload)
+    second = await client.post("/soap/payment", content=payload)
+    assert first.status_code == second.status_code == 200
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": get_field(first, "BillerReference"),
+            "paylink_reference": "PAY-A-SETTLE-001",
+            "amount": "100.00",
+            "status": "SUCCESS",
+            "paid_at": get_field(first, "PaidAt"),
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_failed_payment_with_empty_biller_fields(client):
+    response = await client.post(
+        "/soap/payment",
+        content=payment_xml("PAY-A-SETTLE-FAIL", amount="240.01"),
+    )
+    assert response.status_code == 422
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": "",
+            "paylink_reference": "PAY-A-SETTLE-FAIL",
+            "amount": "240.01",
+            "status": "FAILED",
+            "paid_at": "",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settlement_mismatch_changes_csv_only_until_reset(client):
+    payload = payment_xml("PAY-A-MISMATCH-001")
+    first = await client.post("/soap/payment", content=payload)
+    assert first.status_code == 200
+
+    configured = await client.post(
+        "/control/mode",
+        json={
+            "mode": "settlement_mismatch",
+            "value": {"paylink_reference": "PAY-A-MISMATCH-001", "status": "FAILED"},
+        },
+    )
+    assert configured.status_code == 200
+    assert configured.json()["mode"] == "settlement_mismatch"
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows[0]["status"] == "FAILED"
+    assert rows[0]["biller_reference"] == get_field(first, "BillerReference")
+
+    replay = await client.post("/soap/payment", content=payload)
+    assert replay.status_code == 200
+    assert get_field(replay, "Result") == "SUCCESS"
+
+    assert (await client.post("/control/reset")).json() == {"status": "RESET"}
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows[0]["status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "PL-A-1",
+        {},
+        {"paylink_reference": "", "status": "SUCCESS"},
+        {"paylink_reference": "PL-A-1", "status": "PENDING"},
+    ],
+)
+async def test_settlement_mismatch_rejects_invalid_value(client, value):
+    response = await client.post(
+        "/control/mode",
+        json={"mode": "settlement_mismatch", "value": value},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == "INVALID_CONTROL_MODE"

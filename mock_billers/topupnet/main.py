@@ -11,7 +11,13 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+
+from mock_billers.settlements import (
+    SettlementRecord,
+    parse_settlement_mismatch,
+    render_settlement_csv,
+)
 
 logger = logging.getLogger(__name__)
 CallbackSender = Callable[[str, dict], Awaitable[None]]
@@ -69,6 +75,7 @@ def create_app(
         "callback_delay": callback_delay,
         "slow_delay": slow_delay,
     }
+    settlements: dict[str, SettlementRecord] = {}
     defaults = (callback_delay, slow_delay)
 
     def error(reference: str | None, status: int, code: str, message: str) -> JSONResponse:
@@ -154,13 +161,29 @@ def create_app(
                 "error_code": "TOPUP_FAILED",
                 "message": "The recharge could not be completed.",
             }
+            settlement_status = "FAILED"
+            settlement_paid_at = ""
         else:
+            completed_at = datetime.now(UTC)
             callback = {
                 "paylink_reference": reference,
                 "biller_reference": biller_reference,
                 "status": "SUCCESS",
-                "completed_at": datetime.now(UTC).isoformat(),
+                "completed_at": completed_at.isoformat(),
             }
+            settlement_status = "SUCCESS"
+            settlement_paid_at = completed_at.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+        settlements.setdefault(
+            reference,
+            SettlementRecord(
+                biller_reference=biller_reference,
+                paylink_reference=reference,
+                amount=amount,
+                status=settlement_status,
+                paid_at=settlement_paid_at,
+            ),
+        )
 
         count = state["value"] if state["mode"] == "duplicate_callback" else 1
         asyncio.create_task(deliver_callback(callback_url, callback, count))
@@ -185,11 +208,20 @@ def create_app(
             or (mode == "refuse" and value == "SERVICE_UNAVAILABLE")
             or (mode == "silent" and "value" not in data)
             or (mode == "duplicate_callback" and type(value) is int and value == 2)
+            or (mode == "settlement_mismatch" and parse_settlement_mismatch(value) is not None)
         )
         if not valid:
             return error(None, 400, "INVALID_MODE", "Unsupported mode or value.")
         state["mode"], state["value"] = mode, (None if mode in {"normal", "silent"} else value)
         return JSONResponse({"mode": state["mode"], "value": state["value"]})
+
+    @app.get("/settlements/latest")
+    async def latest_settlement() -> Response:
+        mismatch = state["value"] if state["mode"] == "settlement_mismatch" else None
+        return Response(
+            render_settlement_csv(settlements.values(), mismatch),
+            media_type="text/csv",
+        )
 
     @app.post("/control/reset")
     async def reset() -> JSONResponse:
