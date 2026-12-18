@@ -59,7 +59,7 @@ Deliberately excluded from v1: amount, fee, total, currency, biller code/name, e
 
 Duplicate/redelivered notices with the same `notice.id` must not create duplicate channel rows. Distinct notices (e.g. `payment.unknown` followed by `payment.completed`) are separate notifications and appear as separate aggregate history entries.
 
-**Consequences:** Notifications can be implemented without changing Payment Processing. The module must add its own schema (`0011_notifications`, `down_revision = "0010"`), a template renderer, observer interfaces and simulated providers, retry scheduling, a `NotificationPort` implementation, and a read-only recipient directory adapter. The template payload stays small; richer receipts are deferred. The existing Payment Processing integration tests remain compatible if `history()` follows decision 2. Unresolved items below must be confirmed before or during implementation as noted.
+**Consequences:** Notifications can be implemented without changing Payment Processing. The module must add its own schema (`0013_notifications`, `down_revision = "0012"`), a template renderer, observer interfaces and simulated providers, retry scheduling, a `NotificationPort` implementation, and a read-only recipient directory adapter. The template payload stays small; richer receipts are deferred. The existing Payment Processing integration tests remain compatible if `history()` follows decision 2. Unresolved items below must be confirmed before or during implementation as noted.
 
 ## Unresolved team approvals
 

@@ -1,4 +1,4 @@
-"""Static checks for the Notifications migration 0011 (no database is touched)."""
+"""Static checks for the Notifications migration 0013 (no database is touched)."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from app.notifications.models import Notification
 
 ROOT = Path(__file__).resolve().parents[3]
 VERSIONS = ROOT / "migrations" / "versions"
-MIGRATION = VERSIONS / "0011_notifications.py"
+MIGRATION = VERSIONS / "0013_notifications.py"
 DIALECT = postgresql.dialect()
 
 
@@ -66,7 +66,7 @@ class _MigrationRecorder:
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("notifications_migration_0011", MIGRATION)
+    spec = importlib.util.spec_from_file_location("notifications_migration_0013", MIGRATION)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -144,22 +144,22 @@ def upgraded(
     return migration_module, recorder
 
 
-def test_notifications_migration_exists_and_follows_0010_in_chain():
+def test_notifications_migration_exists_and_follows_0012_in_chain():
     assert MIGRATION.exists(), f"missing migration: {MIGRATION}"
     assert _revision_info(MIGRATION) == {
-        "revision": "0011",
-        "down_revision": "0010",
+        "revision": "0013",
+        "down_revision": "0012",
     }
 
     revisions = {
         str(_revision_info(path)["revision"]): _revision_info(path)
         for path in sorted(VERSIONS.glob("[0-9][0-9][0-9][0-9]_*.py"))
     }
-    assert revisions["0011"]["down_revision"] == "0010"
+    assert revisions["0013"]["down_revision"] == "0012"
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0011"}
+    assert heads == {"0013"}
 
 
 def test_alembic_env_registers_notification_models():

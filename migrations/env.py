@@ -7,8 +7,10 @@ from app.accounts_wallet import models as wallet_models  # noqa: F401
 from app.biller_catalog import models as catalog_models  # noqa: F401
 from app.biller_integration import models as biller_models  # noqa: F401
 from app.fees_commissions import models as fee_models  # noqa: F401
+from app.fraud_checks import models as fraud_models  # noqa: F401
 from app.notifications import models as notification_models  # noqa: F401
 from app.payment_processing import models as payment_models  # noqa: F401
+from app.reconciliation import models as reconciliation_models  # noqa: F401
 from app.shared import audit as audit_models  # noqa: F401
 from app.shared.config import get_settings
 from app.shared.db import Base

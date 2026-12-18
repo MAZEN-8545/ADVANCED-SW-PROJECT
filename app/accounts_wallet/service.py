@@ -96,12 +96,18 @@ def register_customer(
         email=email,
         verification_level=VerificationLevel.BASIC,
     )
-    session.add(customer)
     try:
-        session.flush()
+        with session.begin_nested():
+            session.add(customer)
+            session.flush()
     except IntegrityError as error:
         # Never roll back a caller-owned session; the request boundary owns that.
-        raise PhoneAlreadyRegisteredError("phone already registered") from error
+        if (
+            session.scalar(select(Account.id).where(Account.phone_number == phone_number))
+            is not None
+        ):
+            raise PhoneAlreadyRegisteredError("phone already registered") from error
+        raise
 
     wallet = Wallet(account_id=customer.id, currency="EGP")
     session.add(wallet)
@@ -159,9 +165,9 @@ def register_agent(
         shop_name=shop_name.strip(),
         shop_address=shop_address.strip(),
     )
-    session.add(agent)
     try:
         with session.begin_nested():
+            session.add(agent)
             session.flush()
     except IntegrityError as error:
         if session.scalar(select(Account.id).where(Account.phone_number == phone_number)):
@@ -219,6 +225,7 @@ def block_account(
     blocked_until: datetime | None = None,
     actor_id: uuid.UUID | None = None,
     actor_role: str = "system",
+    now: datetime | None = None,
 ) -> Account:
     """Block an account; support blocks have no expiry, fraud blocks do (A11/US-26).
 
@@ -226,10 +233,11 @@ def block_account(
     operations once the expiry passes. Blocking an already blocked account is rejected
     without overwriting the active block or adding a second audit row.
     """
+    at = _current_time(now)
     reason = _block_reason(reason)
-    blocked_until = _blocked_until(blocked_until)
+    blocked_until = _blocked_until(blocked_until, at)
     account = _lock_account(session, account_id)
-    if account.is_blocked_at(datetime.now(UTC)):
+    if account.is_blocked_at(at):
         raise AccountAlreadyBlockedError("account is already blocked")
     account.status = AccountStatus.BLOCKED
     account.block_reason = reason
@@ -244,6 +252,7 @@ def block_account(
         object_type="account",
         object_id=account.id,
         details={"blocked_until": blocked_until.isoformat() if blocked_until else None},
+        occurred_at=at,
     )
     return account
 
@@ -968,7 +977,15 @@ def _block_reason(reason: str) -> str:
     return trimmed
 
 
-def _blocked_until(value: datetime | None) -> datetime | None:
+def _current_time(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(UTC)
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _blocked_until(value: datetime | None, now: datetime | None = None) -> datetime | None:
     if value is None:
         return None
     if not isinstance(value, datetime):
@@ -976,7 +993,7 @@ def _blocked_until(value: datetime | None) -> datetime | None:
     if value.tzinfo is None or value.utcoffset() is None:
         raise InvalidBlockedUntilError("blocked_until must include a timezone")
     value = value.astimezone(UTC)
-    if value <= datetime.now(UTC):
+    if value <= _current_time(now):
         raise InvalidBlockedUntilError("blocked_until must be in the future")
     return value
 
