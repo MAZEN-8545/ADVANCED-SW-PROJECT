@@ -23,6 +23,7 @@ from app.fees_commissions.models import FeeConfig, FeeConfigAudit
 from app.fees_commissions.repository import FeeConfigRepository
 from app.fees_commissions.service import ConfiguredFeeService
 from app.payment_processing.contracts import PayableService, Principal
+from app.shared.audit import AuditEntry
 from app.shared.db import Base
 
 ADMIN = uuid4()
@@ -72,7 +73,7 @@ def fees_postgres_sessions():
     try:
         Base.metadata.create_all(
             engine,
-            tables=[FeeConfig.__table__, FeeConfigAudit.__table__],
+            tables=[FeeConfig.__table__, FeeConfigAudit.__table__, AuditEntry.__table__],
         )
         yield sessions
     finally:

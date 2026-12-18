@@ -1,6 +1,13 @@
 # Mock Biller Contracts
 
-
+> **Implementation note (2026-12-18):** The mock servers currently implement the
+> inquiry/payment endpoints, normal/slow/refuse/silent modes and the common reset
+> control. The nightly settlement CSV endpoints (`GET /settlements/latest`) and the
+> `settlement_mismatch` control mode described below remain contract decisions for a
+> later mock change and are not present in `mock_billers/`. Reconciliation accepts a
+> settlement CSV through its upload API, so tests can exercise US-31/US-36 without
+> those mock endpoints. ElectroCo additionally exposes the additive load-test control
+> endpoints documented in section 2.8.
 
 ## 1. Purpose and Conventions
 
@@ -264,7 +271,45 @@ Example error response:
 
 `GET /settlements/latest`
 
-The file uses the common settlement format defined in section 1.2.
+The file uses the common settlement format defined in section 1.2. This endpoint is
+not implemented in the current mock server (see the implementation note at the top).
+
+### 2.8 Load-test control endpoints
+
+These additive control endpoints let the NFR-2 k6 scenario register many unique
+meters. They do not change the default meter `12345678`, the v1/v2 payment contracts
+or the existing `/control/mode` and `/control/reset` behavior.
+
+`POST /control/meters` adds a contiguous range of 8-digit meters:
+
+```json
+{
+  "start": 20000000,
+  "count": 6000,
+  "customer_name": "k6 Load Test"
+}
+```
+
+- `start` and `count` must be JSON integers, not strings or booleans.
+- `1 <= count <= 100000`, `10000000 <= start <= 99999999`, and the last generated
+  meter must not exceed `99999999`.
+- `customer_name` is optional and defaults to `"Load Test Customer"`; blank values
+  are rejected.
+- Existing meters are left unchanged. The response reports how many new meters were
+  added and the inclusive range:
+
+```json
+{"added": 6000, "start": "20000000", "end": "20005999"}
+```
+
+- Invalid payloads return `400` with error code `INVALID_CONTROL_METERS`.
+- Added meters are found by both inquiry endpoints and can be paid once through v1 or
+  v2, using the normal `350.00` EGP bill amount (`35000` piasters).
+
+`POST /control/reset_state` clears recorded payment results, the paid-meter set and
+any bulk-added meters, restoring only the default `12345678` customer. It does not
+change the active failure mode. `POST /control/reset` remains responsible only for
+resetting the failure mode.
 
 ---
 

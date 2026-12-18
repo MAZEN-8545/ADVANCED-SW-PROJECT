@@ -47,6 +47,12 @@ class ConfiguredFraudService:
         self._cache = cache
         self._clock = clock
 
+    def current(self, session: Session) -> FraudRules:
+        """Return the active rules using the same cache path as payment checking."""
+        if session.info.get(PENDING_CONFIG_WRITE):
+            return self._repository.load(session)
+        return self._cache.get(session)
+
     def rejection_reason(
         self,
         session: Session,
@@ -54,10 +60,7 @@ class ConfiguredFraudService:
         reference: UUID,
         amount: Decimal,
     ) -> str | None:
-        if session.info.get(PENDING_CONFIG_WRITE):
-            rules = self._repository.load(session)
-        else:
-            rules = self._cache.get(session)
+        rules = self.current(session)
         return FraudService(rules, self._clock).rejection_reason(session, payer, reference, amount)
 
     def update_daily_limit(

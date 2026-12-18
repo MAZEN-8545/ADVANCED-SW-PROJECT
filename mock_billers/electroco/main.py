@@ -33,6 +33,7 @@ def error_body(reference, code):
 
 def create_app():
     mode = {"name": "normal", "value": None}
+    customers = dict(CUSTOMERS)
     payments = {}
     paid_meters = set()
     app = FastAPI()
@@ -57,7 +58,7 @@ def create_app():
                 error_body(paylink_reference, code),
             )
 
-        if meter_number not in CUSTOMERS:
+        if meter_number not in customers:
             code = "METER_NOT_FOUND"
             return await deliver(
                 meter_number,
@@ -68,7 +69,7 @@ def create_app():
         body = {
             "paylink_reference": paylink_reference,
             "meter_number": meter_number,
-            "customer_name": CUSTOMERS[meter_number],
+            "customer_name": customers[meter_number],
             "bill_amount": str(BILL_AMOUNT),
             "currency": "EGP",
             "status": "FOUND",
@@ -106,7 +107,7 @@ def create_app():
             code = mode["value"]
             status, body = ERRORS[code][0], error_body(reference, code)
 
-        elif not isinstance(meter, str) or meter not in CUSTOMERS:
+        elif not isinstance(meter, str) or meter not in customers:
             code = "METER_NOT_FOUND"
             status, body = ERRORS[code][0], error_body(reference, code)
 
@@ -179,7 +180,7 @@ def create_app():
             code = mode["value"]
             status, body = ERRORS[code][0], error_body(reference, code)
 
-        elif not isinstance(meter, str) or meter not in CUSTOMERS:
+        elif not isinstance(meter, str) or meter not in customers:
             code = "METER_NOT_FOUND"
             status, body = ERRORS[code][0], error_body(reference, code)
 
@@ -258,9 +259,65 @@ def create_app():
 
         return {"mode": name, "value": mode["value"]}
 
+    @app.post("/control/meters")
+    async def register_meters(request: Request):
+        """Add 8-digit test meters for load tests without changing the default data."""
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            data = {}
+
+        start = data.get("start")
+        count = data.get("count")
+        customer_name = data.get("customer_name", "Load Test Customer")
+        valid = (
+            type(start) is int
+            and type(count) is int
+            and 1 <= count <= 100000
+            and 10000000 <= start <= 99999999
+            and start + count - 1 <= 99999999
+            and isinstance(customer_name, str)
+            and bool(customer_name.strip())
+        )
+        if not valid:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": {
+                        "code": "INVALID_CONTROL_METERS",
+                        "message": (
+                            "Provide integer start/count for 8-digit meters and a customer_name."
+                        ),
+                    }
+                },
+            )
+
+        added = 0
+        for offset in range(count):
+            meter = f"{start + offset:08d}"
+            if meter not in customers:
+                customers[meter] = customer_name.strip()
+                added += 1
+        return {
+            "added": added,
+            "start": f"{start:08d}",
+            "end": f"{start + count - 1:08d}",
+        }
+
     @app.post("/control/reset")
     async def reset_mode():
         mode.update(name="normal", value=None)
+        return {"status": "RESET"}
+
+    @app.post("/control/reset_state")
+    async def reset_state():
+        """Clear recorded payments, paid meters and extra test meters."""
+        customers.clear()
+        customers.update(CUSTOMERS)
+        payments.clear()
+        paid_meters.clear()
         return {"status": "RESET"}
 
     return app

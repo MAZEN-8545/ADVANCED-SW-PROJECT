@@ -185,3 +185,94 @@ async def test_v2_refuse_mode(client):
 
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_control_meters_adds_bulk_meters_for_load_tests(client):
+    response = await client.post(
+        "/control/meters",
+        json={"start": 20000000, "count": 3, "customer_name": "Load Test"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {
+        "added": 3,
+        "start": "20000000",
+        "end": "20000002",
+    }
+
+    inquiry = await client.get("/v1/inquiries/20000002")
+    assert inquiry.status_code == 200
+    assert inquiry.json()["customer_name"] == "Load Test"
+    assert inquiry.json()["bill_amount"] == "350.00"
+
+    payload = {
+        "client_reference": "PAY-E-V2-LOAD-1",
+        "meter_id": "20000001",
+        "amount_piasters": 35000,
+    }
+    first = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    second = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    assert first.status_code == 200
+    assert second.json() == first.json()
+    assert first.json()["biller_reference"].startswith("ECO-")
+
+
+@pytest.mark.asyncio
+async def test_control_meters_reports_only_new_meters(client):
+    first = await client.post("/control/meters", json={"start": 30000000, "count": 2})
+    again = await client.post("/control/meters", json={"start": 30000000, "count": 2})
+    overlapping = await client.post("/control/meters", json={"start": 29999999, "count": 2})
+
+    assert first.json()["added"] == 2
+    assert again.json()["added"] == 0
+    assert overlapping.json()["added"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"start": "20000000", "count": 1},
+        {"start": 20000000, "count": True},
+        {"start": 99999999, "count": 2},
+        {"start": 123, "count": 1},
+        {"start": 20000000, "count": 1, "customer_name": "  "},
+    ],
+)
+async def test_control_meters_rejects_invalid_payloads(client, payload):
+    response = await client.post("/control/meters", json=payload)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_CONTROL_METERS"
+
+
+@pytest.mark.asyncio
+async def test_control_reset_state_restores_defaults_and_clears_payments(client):
+    await client.post("/control/meters", json={"start": 40000000, "count": 1})
+    paid = await client.post(
+        "/v2/payments",
+        json={
+            "client_reference": "PAY-E-V2-STATE-1",
+            "meter_id": "12345678",
+            "amount_piasters": 35000,
+        },
+        headers=v2_headers(),
+    )
+    assert paid.status_code == 200
+
+    reset = await client.post("/control/reset_state")
+    assert reset.json() == {"status": "RESET"}
+
+    unknown = await client.get("/v1/inquiries/40000000")
+    assert unknown.status_code == 404
+    replay = await client.post(
+        "/v2/payments",
+        json={
+            "client_reference": "PAY-E-V2-STATE-1",
+            "meter_id": "12345678",
+            "amount_piasters": 35000,
+        },
+        headers=v2_headers(),
+    )
+    assert replay.status_code == 200
+    assert replay.json()["biller_reference"] == "ECO-5001"
