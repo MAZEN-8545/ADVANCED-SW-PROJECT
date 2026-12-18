@@ -271,7 +271,7 @@ async def test_hc4_two_simultaneous_payments_from_one_wallet_never_overdraw(hc4_
             session.scalars(
                 select(LedgerEntry)
                 .where(LedgerEntry.wallet_id == wallet.id)
-                .order_by(LedgerEntry.id)
+                .order_by(LedgerEntry.created_at, LedgerEntry.id)
             )
         )
         references = [entry.reference for entry in ledger]
@@ -343,7 +343,7 @@ async def test_hc4_two_simultaneous_payments_from_one_wallet_never_overdraw(hc4_
             session.scalars(
                 select(LedgerEntry)
                 .where(LedgerEntry.wallet_id == wallet.id)
-                .order_by(LedgerEntry.id)
+                .order_by(LedgerEntry.created_at, LedgerEntry.id)
             )
         )
         running_available = Decimal("0.00")
