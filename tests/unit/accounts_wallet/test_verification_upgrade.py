@@ -200,11 +200,10 @@ def test_service_does_not_commit_or_rollback(db_session):
     def on_rollback(_session):
         events.append("rollback")
 
+    customer = _seed_customer(db_session)
     event.listen(db_session, "after_commit", on_commit)
     event.listen(db_session, "after_rollback", on_rollback)
     try:
-        customer = _seed_customer(db_session)
-
         _request(db_session, customer.id, "approved")
 
         assert events == []

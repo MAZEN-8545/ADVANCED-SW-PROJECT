@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import func, select
 
 from app.accounts_wallet.errors import WalletError
 from app.accounts_wallet.models import (
@@ -85,20 +85,17 @@ def test_concurrent_duplicate_is_translated_and_session_stays_usable(db_session,
 
 
 def test_registration_does_not_commit_caller_session(db_session):
-    events: list[str] = []
+    register_customer(
+        db_session,
+        phone_number="01000000003",
+        display_name="Transaction Neutral",
+    )
 
-    def on_commit(_session):
-        events.append("commit")
+    assert db_session.in_transaction()
+    assert db_session.scalar(select(func.count()).select_from(Account)) == 1
+    assert db_session.scalar(select(func.count()).select_from(Wallet)) == 1
 
-    event.listen(db_session, "after_commit", on_commit)
-    try:
-        register_customer(
-            db_session,
-            phone_number="01000000003",
-            display_name="Transaction Neutral",
-        )
+    db_session.rollback()
 
-        assert events == []
-        assert db_session.in_transaction()
-    finally:
-        event.remove(db_session, "after_commit", on_commit)
+    assert db_session.scalar(select(func.count()).select_from(Account)) == 0
+    assert db_session.scalar(select(func.count()).select_from(Wallet)) == 0
