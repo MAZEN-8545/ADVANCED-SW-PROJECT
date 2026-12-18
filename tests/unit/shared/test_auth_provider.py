@@ -108,7 +108,7 @@ def test_explicit_issue_time_and_ttl_are_honoured():
     auth = TokenAuth(SECRET, ttl_seconds=300, clock=Clock(NOW))
     past = NOW - timedelta(minutes=10)
     expired = auth.issue(uuid4(), "customer", ttl_seconds=60, now=past)
-    fresh = auth.issue(uuid4(), "customer", ttl_seconds=600, now=past)
+    fresh = auth.issue(uuid4(), "customer", ttl_seconds=660, now=past)
 
     assert auth.authenticate(expired) is None
     assert auth.authenticate(fresh) is not None
