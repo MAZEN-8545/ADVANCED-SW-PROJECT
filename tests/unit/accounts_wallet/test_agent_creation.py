@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -373,3 +373,22 @@ def test_concurrent_duplicate_phone_is_translated_and_session_stays_usable(db_se
     )
     assert agent.phone_number == "01100000033"
     assert wallet.account_id == agent.id
+
+
+def test_agent_registration_does_not_commit_caller_session(db_session):
+    events: list[str] = []
+
+    def on_commit(_session):
+        events.append("commit")
+
+    event.listen(db_session, "after_commit", on_commit)
+    try:
+        register_agent(
+            db_session,
+            **_agent_kwargs(phone_number="01100000034", terminal_code="AG-34"),
+        )
+
+        assert events == []
+        assert db_session.in_transaction()
+    finally:
+        event.remove(db_session, "after_commit", on_commit)
