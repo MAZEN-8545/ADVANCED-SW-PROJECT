@@ -10,8 +10,20 @@ _REGISTRY: dict[str, type[BillerAdapter]] = {
 }
 
 
-def get_adapter(biller_code: str, config: dict) -> BillerAdapter:
-    """Create the configured adapter for a biller."""
+def get_adapter(
+    biller_code: str,
+    config: dict,
+    *,
+    transport: object | None = None,
+) -> BillerAdapter:
+    """Create the configured adapter for a biller.
+
+    Adding a biller means one adapter file, one ``_REGISTRY`` entry, one
+    ``config/billers.yaml`` entry and (if it is priced) one fee rule in
+    ``config/business_rules.yaml`` or runtime fee configuration (hard case 8).
+    ``callback_url`` is passed generically to adapters, and ``transport`` exists only
+    so tests can route the adapter to an in-process mock server.
+    """
     adapter_class = _REGISTRY.get(biller_code)
     if adapter_class is None:
         raise ValueError(f"Unknown biller code: {biller_code}")
@@ -31,11 +43,11 @@ def get_adapter(biller_code: str, config: dict) -> BillerAdapter:
         "base_url": biller_config["base_url"],
         "timeout_s": biller_config.get("timeout_s", 10.0),
     }
-    if adapter_class is TopUpNetAdapter:
-        callback_url = biller_config.get("callback_url")
-        if callback_url is not None:
-            if not isinstance(callback_url, str) or not callback_url.strip():
-                raise ValueError(f"Invalid callback_url for biller: {biller_code}")
-            callback_url = callback_url.strip()
-        kwargs["callback_url"] = callback_url
+    if transport is not None:
+        kwargs["transport"] = transport
+    callback_url = biller_config.get("callback_url")
+    if callback_url is not None:
+        if not isinstance(callback_url, str) or not callback_url.strip():
+            raise ValueError(f"Invalid callback_url for biller: {biller_code}")
+        kwargs["callback_url"] = callback_url.strip()
     return adapter_class(**kwargs)

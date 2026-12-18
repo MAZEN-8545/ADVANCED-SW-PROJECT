@@ -28,10 +28,9 @@ class TopUpNetAdapter(BillerAdapter):
         transport: httpx.AsyncBaseTransport | None = None,
         callback_url: str | None = None,
     ) -> None:
-        super().__init__(timeout_s)
+        super().__init__(timeout_s, callback_url)
         self.base_url = base_url.rstrip("/")
         self.transport = transport
-        self.callback_url = callback_url
 
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Submit a recharge and translate the initial response."""

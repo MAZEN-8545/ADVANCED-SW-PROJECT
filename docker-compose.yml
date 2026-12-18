@@ -19,6 +19,9 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://paylink:paylink_dev_only@db:5432/paylink
+      # Dev-only value; override in any shared deployment. Must be >= 32 characters.
+      AUTH_TOKEN_SECRET: dev-only-change-me-paylink-auth-secret-32chars
+      AUTH_TOKEN_TTL_SECONDS: "3600"
     ports: ["8000:8000"]
     depends_on:
       db:

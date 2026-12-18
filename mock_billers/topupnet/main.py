@@ -1,5 +1,9 @@
 import asyncio
+import hashlib
+import hmac
+import json
 import logging
+import os
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -12,11 +16,33 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger(__name__)
 CallbackSender = Callable[[str, dict], Awaitable[None]]
 
+# Shared test key; PayLink's config/billers.yaml carries the same default.
+DEFAULT_CALLBACK_SECRET = "dev-topupnet-callback-secret"
+
+
+def callback_secret() -> str:
+    """Secret used to sign callbacks (env TOPUPNET_CALLBACK_SECRET overrides the dev key)."""
+    return os.environ.get("TOPUPNET_CALLBACK_SECRET", DEFAULT_CALLBACK_SECRET)
+
+
+def callback_signature(body: bytes) -> str:
+    """X-Callback-Signature: hex HMAC-SHA256 of the exact callback body bytes."""
+    secret = callback_secret().encode("utf-8")
+    return hmac.new(secret, body, hashlib.sha256).hexdigest()
+
 
 async def send_callback(url: str, body: dict) -> None:
-    """POST a callback payload to PayLink."""
+    """POST a signed callback payload to PayLink.
+
+    PayLink verifies the signature over the exact bytes; it never trusts an unsigned call.
+    """
+    raw = json.dumps(body).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "X-Callback-Signature": callback_signature(raw),
+    }
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(url, json=body)
+        response = await client.post(url, content=raw, headers=headers)
         response.raise_for_status()
 
 

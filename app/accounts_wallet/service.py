@@ -204,6 +204,16 @@ def find_account(session: Session, account_id: uuid.UUID) -> Account:
     return account
 
 
+def find_account_by_phone(session: Session, phone_number: str) -> Account:
+    """Return the one account using this phone number or raise the domain's not-found error."""
+    account = session.scalar(
+        select(Account).where(Account.phone_number == phone_number.strip())
+    )
+    if account is None:
+        raise AccountNotFoundError("account not found")
+    return account
+
+
 def _lock_account(session: Session, account_id: uuid.UUID) -> Account:
     """Fetch an account with a row lock until the caller ends its transaction."""
     account = session.scalar(

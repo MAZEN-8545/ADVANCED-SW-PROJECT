@@ -14,3 +14,7 @@ billers:
     base_url: "http://localhost:9003"
     timeout_s: 10.0
     callback_url: "http://localhost:8000/api/callbacks/topupnet"
+    # HMAC-SHA256 key for X-Callback-Signature; the TopUpNet mock signs with the same
+    # dev value (override both with PAYLINK_BILLER_TOPUPNET_CALLBACK_SECRET /
+    # TOPUPNET_CALLBACK_SECRET in a real deployment).
+    callback_secret: "dev-topupnet-callback-secret"

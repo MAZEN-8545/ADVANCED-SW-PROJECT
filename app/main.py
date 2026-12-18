@@ -15,14 +15,16 @@ from app.biller_catalog.errors import CatalogError
 from app.payment_processing import PaymentError, PaymentService
 from app.payment_processing.api import payment_error_handler
 from app.payment_processing.api import router as payment_router
+from app.payment_processing.composition import build_default_payment_service
 from app.payment_processing.contracts import AuthPort
 from app.payment_processing.retries import PaymentWorker
 from app.reconciliation import ReconciliationError, ReconciliationService
 from app.reconciliation.api import reconciliation_error_handler
 from app.reconciliation.api import router as reconciliation_router
 from app.shared.auth import build_auth
+from app.shared.auth_api import router as auth_router
 from app.shared.config import get_settings
-from app.shared.db import get_session
+from app.shared.db import SessionLocal, get_session
 
 settings = get_settings()
 
@@ -77,6 +79,7 @@ def create_app(
     application.add_exception_handler(CatalogError, catalog_error_handler)
     application.add_exception_handler(ReconciliationError, reconciliation_error_handler)
 
+    application.include_router(auth_router)
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)
@@ -84,4 +87,20 @@ def create_app(
     return application
 
 
-app = create_app()
+def create_default_app() -> FastAPI:
+    """Build the production app with every port wired from environment and config.
+
+    Without ``AUTH_TOKEN_SECRET`` the app still starts in fail-closed mode (protected
+    routes return 503), which keeps public routes and tests usable. With a secret
+    configured, the full payment service and worker are assembled.
+    """
+    settings = get_settings()
+    auth = build_auth(settings)
+    if auth is None:
+        return create_app()
+    service = build_default_payment_service(SessionLocal, auth=auth)
+    reconciliation = ReconciliationService(service)
+    return create_app(service, auth=auth, reconciliation_service=reconciliation)
+
+
+app = create_default_app()
