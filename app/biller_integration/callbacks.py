@@ -4,6 +4,8 @@ Payment Processing owns the HTTP boundary and the transaction. Its service passe
 one SQLAlchemy session here; these helpers never commit or roll back.
 """
 
+import hashlib
+import hmac
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -17,6 +19,23 @@ from sqlalchemy.orm import Session
 from app.biller_integration.models import BillerCallback
 
 logger = logging.getLogger(__name__)
+CALLBACK_SIGNATURE_HEADER = "x-callback-signature"
+
+
+def sign_callback(secret: str, body: bytes) -> str:
+    """Return the lowercase hex HMAC-SHA256 of the exact raw callback body."""
+    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+def verify_callback_signature(secret: str, body: bytes, signature: str) -> bool:
+    """Compare a callback signature in constant time; never raise on bad input."""
+    if not secret or not signature:
+        return False
+    expected = sign_callback(secret, body)
+    try:
+        return hmac.compare_digest(expected, signature)
+    except TypeError:
+        return False
 
 
 @dataclass(frozen=True)
