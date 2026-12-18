@@ -114,6 +114,8 @@ class RefundRequest(Base):
     refunded_amount: Mapped[Decimal | None] = mapped_column(MONEY)
 
 
+# - status tells us whether the payment succeeded, failed, or is in another state.
+# - reason can store the human-readable failure reason returned by the biller adapter
 class NotificationOutbox(Base):
     __tablename__ = "payment_notification_outbox"
 

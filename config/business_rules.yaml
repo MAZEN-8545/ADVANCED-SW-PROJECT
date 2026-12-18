@@ -28,5 +28,6 @@ billers:
   unknown_retry_minutes: [1, 5, 15]
 notifications:
   max_retries: 3
+  retry_delays_minutes: [1, 5, 15]
 inquiry_validity_minutes: 10
 idempotency_key_ttl_hours: 24

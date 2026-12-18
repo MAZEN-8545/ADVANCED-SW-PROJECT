@@ -179,13 +179,17 @@ class TokenAuth:
         return Principal(account_id=account_id, role=role)
 
 
-def build_auth(settings: Settings) -> TokenAuth | None:
+def build_auth(
+    settings: Settings,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> TokenAuth | None:
     """Build the concrete provider when a secret is configured; otherwise leave the seam open."""
     secret = settings.auth_token_secret
     if secret is None:
         return None
     value = secret.get_secret_value() if isinstance(secret, SecretStr) else secret
-    return TokenAuth(value, ttl_seconds=settings.auth_token_ttl_seconds)
+    return TokenAuth(value, ttl_seconds=settings.auth_token_ttl_seconds, clock=clock)
 
 
 bearer = HTTPBearer(auto_error=False)

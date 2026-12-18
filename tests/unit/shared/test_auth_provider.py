@@ -271,14 +271,32 @@ def test_build_auth_uses_environment_backed_settings_and_ttl():
     assert isinstance(settings.auth_token_secret, SecretStr)
     assert SECRET not in repr(settings)
 
-    auth = build_auth(settings)
+    auth = build_auth(settings, clock=Clock(NOW))
 
     assert isinstance(auth, TokenAuth)
     account_id = uuid4()
-    token = auth.issue(account_id, "support", now=datetime.now(UTC))
+    token = auth.issue(account_id, "support", now=NOW)
     claims = _payload(token)
     assert claims["exp"] - claims["iat"] == 120
     assert auth.authenticate(token) == Principal(account_id, "support")
+
+
+def test_build_auth_injects_clock_for_issue_and_expiry():
+    clock = Clock(NOW)
+    settings = Settings(
+        database_url="sqlite://",
+        auth_token_secret=SECRET,
+        auth_token_ttl_seconds=120,
+    )
+    auth = build_auth(settings, clock=clock)
+    account_id = uuid4()
+    token = auth.issue(account_id, "support")
+
+    assert auth.authenticate(token) == Principal(account_id, "support")
+
+    clock.now = NOW + timedelta(seconds=120)
+
+    assert auth.authenticate(token) is None
 
 
 def test_build_auth_is_none_without_configured_secret():

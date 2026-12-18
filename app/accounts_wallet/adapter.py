@@ -11,9 +11,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.accounts_wallet.errors import InsufficientFundsError, WalletNotFoundError
+from app.accounts_wallet.errors import (
+    AccountNotFoundError,
+    InsufficientFundsError,
+    WalletNotFoundError,
+)
 from app.accounts_wallet.models import LedgerEntryType, Wallet
-from app.accounts_wallet.service import WalletService
+from app.accounts_wallet.service import WalletService, find_account
+from app.notifications.observers import Recipient
 
 # Keep the support UI's ledger vocabulary stable while the domain keeps precise types.
 _HISTORY_KINDS = {
@@ -112,3 +117,18 @@ class WalletAdapter:
         if wallet_id is None:
             raise WalletNotFoundError(f"No wallet exists for account {payer}")
         return wallet_id
+
+
+class RecipientDirectoryAdapter:
+    """Read-only RecipientDirectory backed by Accounts & Wallet's public lookup."""
+
+    def lookup(self, session: Session, account_id: uuid.UUID) -> Recipient | None:
+        try:
+            account = find_account(session, account_id)
+        except AccountNotFoundError:
+            return None
+        return Recipient(
+            account_id=account.id,
+            phone_number=account.phone_number,
+            email=account.email,
+        )
