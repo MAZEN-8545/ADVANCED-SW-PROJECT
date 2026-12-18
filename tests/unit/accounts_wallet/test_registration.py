@@ -44,3 +44,41 @@ def test_register_customer_rejects_duplicate_phone_without_creating_second_accou
 
     assert db_session.scalar(select(func.count()).select_from(Account)) == 1
     assert db_session.scalar(select(func.count()).select_from(Wallet)) == 1
+
+
+def test_concurrent_duplicate_is_translated_and_session_stays_usable(db_session, monkeypatch):
+    register_customer(
+        db_session,
+        phone_number="01000000001",
+        display_name="Mona Hassan",
+    )
+    original_scalar = db_session.scalar
+    checks = 0
+
+    def miss_the_existing_row_once(statement, *args, **kwargs):
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            return None
+        return original_scalar(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalar", miss_the_existing_row_once)
+
+    with pytest.raises(WalletError, match="phone already registered"):
+        register_customer(
+            db_session,
+            phone_number="01000000001",
+            display_name="Mona Again",
+        )
+
+    assert checks == 2
+    assert db_session.scalar(select(func.count()).select_from(Account)) == 1
+    assert db_session.scalar(select(func.count()).select_from(Wallet)) == 1
+
+    account, wallet = register_customer(
+        db_session,
+        phone_number="01000000002",
+        display_name="After Duplicate",
+    )
+    assert account.phone_number == "01000000002"
+    assert wallet.account_id == account.id

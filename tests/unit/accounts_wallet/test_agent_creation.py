@@ -341,3 +341,35 @@ def test_agent_service_errors_stay_wallet_domain_errors(db_session):
             db_session,
             **_agent_kwargs(phone_number="01100000010", terminal_code="AG-E"),
         )
+
+
+def test_concurrent_duplicate_phone_is_translated_and_session_stays_usable(db_session, monkeypatch):
+    register_agent(db_session, **_agent_kwargs(phone_number="01100000031", terminal_code="AG-31"))
+    original_scalar = db_session.scalar
+    checks = 0
+
+    def miss_the_existing_phone_once(statement, *args, **kwargs):
+        nonlocal checks
+        checks += 1
+        if checks == 1:
+            return None
+        return original_scalar(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "scalar", miss_the_existing_phone_once)
+
+    with pytest.raises(PhoneAlreadyRegisteredError, match="phone already registered"):
+        register_agent(
+            db_session,
+            **_agent_kwargs(phone_number="01100000031", terminal_code="AG-32"),
+        )
+
+    assert checks == 2
+    assert db_session.scalar(select(func.count()).select_from(Account)) == 1
+    assert db_session.scalar(select(func.count()).select_from(Wallet)) == 1
+
+    agent, wallet = register_agent(
+        db_session,
+        **_agent_kwargs(phone_number="01100000033", terminal_code="AG-33"),
+    )
+    assert agent.phone_number == "01100000033"
+    assert wallet.account_id == agent.id
