@@ -6,7 +6,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.accounts_wallet.errors import (
@@ -51,11 +50,10 @@ from app.accounts_wallet.service import (
     request_verification_upgrade,
     unblock_account,
 )
-from app.payment_processing.contracts import AuthPort, Principal
+from app.shared.auth import Admin, AgentPayer, Caller, Customer, Payer, Staff
 from app.shared.db import get_session
 
 router = APIRouter(tags=["accounts"])
-bearer = HTTPBearer(auto_error=False)
 
 SessionDep = Annotated[Session, Depends(get_session)]
 STAFF_ROLES = frozenset({"support", "admin"})
@@ -85,59 +83,6 @@ def wallet_error_handler(_request: Request, error: WalletError) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"detail": str(error)})
 
 
-def get_auth(request: Request) -> AuthPort:
-    auth = getattr(request.app.state, "auth", None)
-    if auth is None:
-        raise HTTPException(503, "authentication is not configured")
-    return auth
-
-
-def get_principal(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    auth: Annotated[AuthPort, Depends(get_auth)],
-) -> Principal:
-    principal = auth.authenticate(credentials.credentials) if credentials else None
-    if principal is None:
-        raise HTTPException(401, "authentication required", headers={"WWW-Authenticate": "Bearer"})
-    return principal
-
-
-def payer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role not in {"customer", "agent"}:
-        raise HTTPException(403, "payer role required")
-    return principal
-
-
-def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "admin":
-        raise HTTPException(403, "admin role required")
-    return principal
-
-
-def staff_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role not in STAFF_ROLES:
-        raise HTTPException(403, "staff role required")
-    return principal
-
-
-def agent_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "agent":
-        raise HTTPException(403, "agent role required")
-    return principal
-
-
-def customer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "customer":
-        raise HTTPException(403, "customer role required")
-    return principal
-
-
-Caller = Annotated[Principal, Depends(get_principal)]
-Payer = Annotated[Principal, Depends(payer_only)]
-Admin = Annotated[Principal, Depends(admin_only)]
-Staff = Annotated[Principal, Depends(staff_only)]
-AgentPayer = Annotated[Principal, Depends(agent_only)]
-Customer = Annotated[Principal, Depends(customer_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=64)]

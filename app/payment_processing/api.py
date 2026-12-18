@@ -8,7 +8,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -21,14 +20,14 @@ from pydantic import (
 from starlette.concurrency import run_in_threadpool
 
 from app.biller_integration.base import BillerResult, BillerStatus
+from app.shared.auth import Admin, Payer, Support
 
 from . import records
-from .contracts import PaymentError, Principal
+from .contracts import PaymentError
 from .service import PaymentService
 from .state import PaymentStatus
 
 router = APIRouter(prefix="/api", tags=["payments"])
-bearer = HTTPBearer(auto_error=False)
 
 
 def payment_error_handler(_request: Request, error: PaymentError) -> JSONResponse:
@@ -45,37 +44,6 @@ def get_service(request: Request) -> PaymentService:
 Service = Annotated[PaymentService, Depends(get_service)]
 
 
-def get_principal(
-    service: Service,
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> Principal:
-    principal = service.ports.auth.authenticate(credentials.credentials) if credentials else None
-    if principal is None:
-        raise HTTPException(401, "authentication required", headers={"WWW-Authenticate": "Bearer"})
-    return principal
-
-
-def payer_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role not in {"customer", "agent"}:
-        raise HTTPException(403, "payer role required")
-    return principal
-
-
-def support_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "support":
-        raise HTTPException(403, "support role required")
-    return principal
-
-
-def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "admin":
-        raise HTTPException(403, "admin role required")
-    return principal
-
-
-Payer = Annotated[Principal, Depends(payer_only)]
-Support = Annotated[Principal, Depends(support_only)]
-Admin = Annotated[Principal, Depends(admin_only)]
 Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]

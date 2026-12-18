@@ -96,12 +96,18 @@ def register_customer(
         email=email,
         verification_level=VerificationLevel.BASIC,
     )
-    session.add(customer)
     try:
-        session.flush()
+        with session.begin_nested():
+            session.add(customer)
+            session.flush()
     except IntegrityError as error:
         # Never roll back a caller-owned session; the request boundary owns that.
-        raise PhoneAlreadyRegisteredError("phone already registered") from error
+        if (
+            session.scalar(select(Account.id).where(Account.phone_number == phone_number))
+            is not None
+        ):
+            raise PhoneAlreadyRegisteredError("phone already registered") from error
+        raise
 
     wallet = Wallet(account_id=customer.id, currency="EGP")
     session.add(wallet)
@@ -159,9 +165,9 @@ def register_agent(
         shop_name=shop_name.strip(),
         shop_address=shop_address.strip(),
     )
-    session.add(agent)
     try:
         with session.begin_nested():
+            session.add(agent)
             session.flush()
     except IntegrityError as error:
         if session.scalar(select(Account.id).where(Account.phone_number == phone_number)):

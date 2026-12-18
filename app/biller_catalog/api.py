@@ -9,9 +9,8 @@ request body or headers.
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.biller_catalog.errors import (
@@ -37,11 +36,11 @@ from app.biller_catalog.schemas import (
     ServiceUpdate,
 )
 from app.biller_catalog.service import CatalogAudit, CatalogService
-from app.payment_processing.contracts import AuthPort, Principal
+from app.payment_processing.contracts import Principal
+from app.shared.auth import Admin
 from app.shared.db import get_session
 
 router = APIRouter(prefix="/catalog", tags=["catalog"])
-bearer = HTTPBearer(auto_error=False)
 
 SessionDep = Annotated[Session, Depends(get_session)]
 
@@ -69,32 +68,6 @@ def catalog_error_handler(_request: Request, error: CatalogError) -> JSONRespons
     else:
         status_code = 422
     return JSONResponse(status_code=status_code, content={"detail": str(error)})
-
-
-def get_auth(request: Request) -> AuthPort:
-    auth = getattr(request.app.state, "auth", None)
-    if auth is None:
-        raise HTTPException(503, "authentication is not configured")
-    return auth
-
-
-def get_principal(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-    auth: Annotated[AuthPort, Depends(get_auth)],
-) -> Principal:
-    principal = auth.authenticate(credentials.credentials) if credentials else None
-    if principal is None:
-        raise HTTPException(401, "authentication required", headers={"WWW-Authenticate": "Bearer"})
-    return principal
-
-
-def admin_only(principal: Annotated[Principal, Depends(get_principal)]) -> Principal:
-    if principal.role != "admin":
-        raise HTTPException(403, "admin role required")
-    return principal
-
-
-Admin = Annotated[Principal, Depends(admin_only)]
 
 
 def _audit(principal: Principal) -> CatalogAudit:

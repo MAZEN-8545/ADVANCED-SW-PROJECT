@@ -6,17 +6,18 @@ against an explicitly configured disposable PostgreSQL test database.
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.accounts_wallet.errors import (
     AccountAlreadyBlockedError,
     AccountNotBlockedError,
+    PhoneAlreadyRegisteredError,
 )
 from app.accounts_wallet.models import (
     Account,
@@ -29,6 +30,7 @@ from app.accounts_wallet.models import (
 )
 from app.accounts_wallet.service import (
     block_account,
+    register_agent,
     register_customer,
     request_verification_upgrade,
     unblock_account,
@@ -287,3 +289,119 @@ def test_concurrent_verification_upgrades_write_exactly_one_audit(
         assert len(entries) == 1
         assert entries[0].actor_id == customer_id
         assert entries[0].actor_role == "customer"
+
+
+def test_concurrent_duplicate_customer_registration_keeps_loser_session_usable(
+    account_postgres_env,
+):
+    sessions = account_postgres_env
+    phone = "01000000805"
+    loser_flush_started = Event()
+
+    def before_flush(session, _flush_context, _instances):
+        if session.info.get("race_loser"):
+            loser_flush_started.set()
+
+    event.listen(Session, "before_flush", before_flush)
+    try:
+        with sessions() as winner:
+            register_customer(winner, phone_number=phone, display_name="Winner")
+
+            def loser_attempt():
+                with sessions() as loser:
+                    loser.info["race_loser"] = True
+                    try:
+                        register_customer(loser, phone_number=phone, display_name="Loser")
+                    except PhoneAlreadyRegisteredError:
+                        phone_count = loser.scalar(
+                            select(func.count())
+                            .select_from(Account)
+                            .where(Account.phone_number == phone)
+                        )
+                        replacement, _wallet = register_customer(
+                            loser,
+                            phone_number="01000000806",
+                            display_name="Replacement",
+                        )
+                        loser.commit()
+                        return ("duplicate-recovered", phone_count, replacement.phone_number)
+                    loser.commit()
+                    return ("unexpected-success", None, None)
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(loser_attempt)
+                assert loser_flush_started.wait(timeout=10)
+                winner.commit()
+                outcome = future.result(timeout=10)
+    finally:
+        event.remove(Session, "before_flush", before_flush)
+
+    assert outcome == ("duplicate-recovered", 1, "01000000806")
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Account)) == 2
+        assert session.scalar(select(func.count()).select_from(Wallet)) == 2
+        entries = session.scalars(
+            select(AuditEntry)
+            .where(AuditEntry.action == "ACCOUNT_REGISTERED")
+            .order_by(AuditEntry.id)
+        ).all()
+        assert len(entries) == 2
+
+
+def _agent_kwargs(phone_number: str, terminal_code: str) -> dict[str, str]:
+    return {
+        "phone_number": phone_number,
+        "display_name": "Concurrency Agent",
+        "terminal_code": terminal_code,
+        "shop_name": "Concurrency Shop",
+        "shop_address": "1 Test Street",
+    }
+
+
+def test_concurrent_duplicate_agent_registration_keeps_loser_session_usable(
+    account_postgres_env,
+):
+    sessions = account_postgres_env
+    phone = "01100000801"
+    loser_flush_started = Event()
+
+    def before_flush(session, _flush_context, _instances):
+        if session.info.get("race_loser"):
+            loser_flush_started.set()
+
+    event.listen(Session, "before_flush", before_flush)
+    try:
+        with sessions() as winner:
+            register_agent(winner, **_agent_kwargs(phone, "AG-RACE-W"))
+
+            def loser_attempt():
+                with sessions() as loser:
+                    loser.info["race_loser"] = True
+                    try:
+                        register_agent(loser, **_agent_kwargs(phone, "AG-RACE-L"))
+                    except PhoneAlreadyRegisteredError:
+                        replacement, _wallet = register_agent(
+                            loser,
+                            **_agent_kwargs("01100000802", "AG-RACE-L"),
+                        )
+                        loser.commit()
+                        return "duplicate-recovered", replacement.terminal_code
+                    loser.commit()
+                    return "unexpected-success", None
+
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(loser_attempt)
+                assert loser_flush_started.wait(timeout=10)
+                winner.commit()
+                outcome = future.result(timeout=10)
+    finally:
+        event.remove(Session, "before_flush", before_flush)
+
+    assert outcome == ("duplicate-recovered", "AG-RACE-L")
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(Account)) == 2
+        assert session.scalar(select(func.count()).select_from(Wallet)) == 2
+        entries = session.scalars(
+            select(AuditEntry).where(AuditEntry.action == "AGENT_CREATED").order_by(AuditEntry.id)
+        ).all()
+        assert len(entries) == 2
