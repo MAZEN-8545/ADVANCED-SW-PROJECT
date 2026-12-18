@@ -29,5 +29,7 @@ billers:
 notifications:
   max_retries: 3
   retry_delays_minutes: [1, 5, 15]
+  worker_poll_seconds: 1
+  worker_batch_size: 20
 inquiry_validity_minutes: 10
 idempotency_key_ttl_hours: 24

@@ -29,3 +29,122 @@ Git history contains no earlier Phase 2 State commits. No commits were created i
 - **Technical critique:** Process exit discards timers. Relative sleeps drift after slow calls and restarts. Multiple workers can overlap with each other or a callback, causing duplicate side effects if they apply results without a database guard.
 - **Final:** The worker is the invoker. `RequeryPayment(reference)` is the command, and the worker/service pair claims and applies the result. The invoker discovers work by persisted due time. It uses an expiring token to claim work before any network call; result application checks the token and current state in a new row-locked transaction. The first definitive response wins. The attempt counter advances only when a claimed result is recorded; a crashed query can be repeated safely because status lookup is read-only. After the third recorded inconclusive result, funds remain held for authoritative evidence.
 - **References:** [`retries.py`](../../app/payment_processing/retries.py), [`models.py`](../../app/payment_processing/models.py), [`pay-a-bill-unknown-callback.puml`](pay-a-bill-unknown-callback.puml), [prompt log #21](../prompt-log.md), [`test_payment_processing.py`](../../tests/integration/test_payment_processing.py).
+
+## Strategy — fee calculation
+
+- **Problem:** Fixed, percentage, tiered and promotional fees must be selectable from
+  configuration without branching in the payment orchestrator.
+- **Before:** A single fee function with `if rule_type == ...` would mix all algorithms and
+  make each new rule a change to the payment module.
+- **Final:** `FeeStrategy` is the common `calculate(amount)` protocol in
+  [`strategies.py`](../../app/fees_commissions/strategies.py). `FixedStrategy`,
+  `PercentageStrategy` and `TieredStrategy` own their decimal maths; `ConfiguredFeeService`
+  selects the strategy from the persisted `FeesRules` document and applies the promotion
+  and commission policy. All money stays `Decimal`, is finite/non-negative and is
+  quantised with `ROUND_HALF_UP` (NFR-7, A19).
+- **Tests:** [`tests/unit/fees_commissions`](../../tests/unit/fees_commissions) cover each
+  strategy, tier boundaries (A20), promotion dates (A21) and rounding; the admin API tests
+  prove a runtime rule change reaches the next quote.
+- **References:** [`strategies.py`](../../app/fees_commissions/strategies.py),
+  [`service.py`](../../app/fees_commissions/service.py),
+  [`config.py`](../../app/fees_commissions/config.py).
+
+## Chain of Responsibility — fraud checks
+
+- **Problem:** Blocked-account, velocity, single-payment and daily-limit rules must run in
+  a defined order, stop at the first rejection, and record exactly one attempt in the
+  caller's transaction.
+- **Before:** A growing `if` block in `PaymentService` would duplicate wallet/account
+  queries and make the rejection order implicit.
+- **Final:** [`fraud_checks/service.py`](../../app/fraud_checks/service.py) defines a
+  `FraudCheck` callable protocol and four handlers: `BlockedAccountCheck`,
+  `VelocityCheck`, `SinglePaymentLimitCheck` and `DailyLimitCheck`. `FraudService` builds
+  the chain, passes a frozen `FraudContext`, stops at the first reason, and calls
+  `_record_attempt` once. `VelocityCheck` also performs the US-24 temporary block. The
+  configured adapter reloads rules through the 60-second cache before building the chain.
+- **Tests:** [`tests/unit/fraud_checks`](../../tests/unit/fraud_checks) cover each handler,
+  rejection ordering, attempt recording and velocity blocking;
+  [`tests/integration/test_payment_processing.py`](../../tests/integration/test_payment_processing.py)
+  exercises the payment path.
+- **References:** [`service.py`](../../app/fraud_checks/service.py),
+  [`configured.py`](../../app/fraud_checks/configured.py),
+  [`config.py`](../../app/fraud_checks/config.py).
+
+## Adapter and Ports — module boundaries
+
+- **Problem:** Payment Processing must hold funds, quote fees, check fraud, call three
+  different biller protocols and hand off notifications without importing another
+  module's ORM models.
+- **Before:** Direct imports of Wallet/Catalog/Biller implementations would couple the
+  orchestrator to SQLAlchemy tables and concrete HTTP clients.
+- **Final:** [`contracts.py`](../../app/payment_processing/contracts.py) defines
+  `WalletPort`, `CatalogPort`, `FeesPort`, `FraudPort`, `BillerPort`, `NotificationPort`,
+  `AuthPort` and the `PaymentPorts` bundle. The default composition binds structural
+  adapters: `WalletAdapter`, `CatalogAdapter`, `ConfiguredFeeService`,
+  `ConfiguredFraudService`, `BillerGateway` and `NotificationService`. Each adapter uses
+  the caller's `Session` and never commits, so Payment Processing keeps the transaction
+  boundary. `BillerGateway` dispatches by biller code, while each adapter translates its
+  own protocol (ElectroCo v1/v2 JSON, AquaCo XML, TopUpNet async callback).
+- **Tests:** [`tests/unit/test_composition_root.py`](../../tests/unit/test_composition_root.py)
+  asserts the complete production graph and admin routes;
+  [`tests/unit/biller_integration`](../../tests/unit/biller_integration) covers each
+  adapter and the gateway.
+- **References:** [`contracts.py`](../../app/payment_processing/contracts.py),
+  [`composition.py`](../../app/payment_processing/composition.py),
+  [`gateway.py`](../../app/biller_integration/gateway.py), [`main.py`](../../app/main.py).
+
+## Observer — notification fan-out
+
+- **Problem:** One payment notice must become SMS and Push deliveries, with retries and
+  per-channel status, without making payment success depend on a provider.
+- **Before:** Calling an SMS client directly from `PaymentService` would put external I/O
+  and provider failures inside the money transaction.
+- **Final:** Payment Processing only stages an outbox row. `NotificationService` persists
+  one delivery row per configured channel, and `SmsObserver`/`PushObserver` implement the
+  `NotificationObserver` interface in
+  [`observers.py`](../../app/notifications/observers.py). The observer receives a
+  `DeliveryRequest`; providers are injected (`SimulatedSmsProvider`,
+  `SimulatedPushProvider`), so a provider failure is recorded and retried by
+  `NotificationWorker` rather than raised into the payment transaction. `EmailObserver` is
+  interface-only in this phase.
+- **Tests:** [`tests/unit/notifications`](../../tests/unit/notifications) cover rendering,
+  deduplication, retry and exhaustion;
+  [`tests/integration/test_notifications_integration.py`](../../tests/integration/test_notifications_integration.py)
+  covers the real outbox handoff and hard case 5.
+- **References:** [`observers.py`](../../app/notifications/observers.py),
+  [`service.py`](../../app/notifications/service.py),
+  [`worker.py`](../../app/notifications/worker.py), [ADR 005](../adr/005-notifications-template-and-delivery-contract.md).
+
+## Repository — persisted configuration and settlement data
+
+- **Problem:** FR-24 configuration and reconciliation reports need persistence,
+  concurrency control and audit rows without leaking SQL into services or HTTP handlers.
+- **Before:** Reading YAML on every payment would make admin changes require a restart;
+  writing SQL directly in a route would make transactions hard to test.
+- **Final:** `FeeConfigRepository` and `FraudConfigRepository` own the singleton config
+  document, versioning, row locking and cache invalidation; the fee repository also writes
+  `FeeConfigAudit` and the shared `AuditEntry`. `ReconciliationService` persists settlement
+  files, reports and differences through its repository while keeping payment updates in
+  the same caller-owned transaction. Services stay transaction-neutral; routes commit.
+- **Tests:** [`tests/integration/test_fees_commissions.py`](../../tests/integration/test_fees_commissions.py)
+  covers PostgreSQL locking/bootstrap; [`tests/unit/reconciliation`](../../tests/unit/reconciliation)
+  covers matching, flags, review and idempotent reruns.
+- **References:** [`repository.py`](../../app/fees_commissions/repository.py),
+  [`fraud_checks/repository.py`](../../app/fraud_checks/repository.py),
+  [`reconciliation/service.py`](../../app/reconciliation/service.py).
+
+## Factory — biller adapter selection
+
+- **Problem:** Adding a biller must not require changes to the gateway, payment service or
+  HTTP layer (NFR-4, HC-8).
+- **Final:** [`factory.py`](../../app/biller_integration/factory.py) maps a biller code to
+  an adapter class and reads its `base_url`, timeout and protocol settings from
+  `config/billers.yaml`. `BillerGateway` depends only on the registry and the config.
+  Adding a biller means one adapter, one registry entry, one YAML block and tests.
+- **Tests:** [`tests/hard_cases/test_hc8_add_biller.py`](../../tests/hard_cases/test_hc8_add_biller.py)
+  registers a throwaway `DEMOCO` adapter, asserts no production module outside the
+  registry/config mentions it, and drives the real payment path (the payment-path case
+  needs PostgreSQL).
+- **References:** [`factory.py`](../../app/biller_integration/factory.py),
+  [`config.py`](../../app/biller_integration/config.py),
+  [`config/billers.yaml`](../../config/billers.yaml).

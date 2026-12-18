@@ -29,7 +29,7 @@ Mint a staff/admin token inside the container with
 `docker compose exec app python scripts/issue_token.py --role admin`. See
 [Authentication status](docs/payment-api.md#owner-bindings) for details.
 
-For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md). For public catalog reads and admin-only catalog writes, see [Biller Catalog API](docs/catalog-api.md). For customer verification upgrades, support/admin account blocking and the Accounts & Wallet boundary, see [Accounts & Wallet API](docs/accounts-wallet-api.md).
+For the Phase 2 payment routes, PostgreSQL tests and module bindings, see [Payment Processing API and integration](docs/payment-api.md). For public catalog reads and admin-only catalog writes, see [Biller Catalog API](docs/catalog-api.md). For customer verification upgrades, support/admin account blocking and the Accounts & Wallet boundary, see [Accounts & Wallet API](docs/accounts-wallet-api.md). For startup, migrations, demo seeding and rollback, see the [deployment guide](docs/deployment.md); for the Phase 2 status and unrun verification items, see the [final report](docs/phase-2-final-report.md). The NFR-2 load scenario is in [`tests/performance/`](tests/performance/README.md), and the hard-case evidence map is in [`tests/hard_cases/README.md`](tests/hard_cases/README.md).
 
 ## Layout
 

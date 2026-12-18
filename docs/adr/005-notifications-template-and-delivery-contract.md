@@ -1,8 +1,8 @@
 # ADR 005 — Notifications template payload, delivery contract and retry
 
-**Status:** Proposed for implementation; team review pending · **Author:** Mazen · **Date:** 2026-12-17
+**Status:** Implemented (pending team approval items below); team review pending · **Author:** Mazen · **Date:** 2026-12-17
 
-**Context:** Notifications owns outbound SMS, Push and Email delivery for payment events. The only boundary between Payment Processing and Notifications already exists: `PaymentService._notice()` stages a `NotificationOutbox` row in the same transaction as the payment transition, and `PaymentWorker.deliver_notifications()` later calls `NotificationPort.enqueue(session, PaymentNotice)` inside a savepoint. `PaymentNotice` carries only `id`, `reference`, `recipient`, `kind` and `reason`. The Notifications package is still a stub (`app/notifications/__init__.py`), so the decision now needed is what notifications may rely on, what they must derive themselves, and how delivery state is represented. The Notifications migration is `0013_notifications` with `down_revision = "0012"` (following `0011_fraud_checks` and `0012_reconciliation`).
+**Context:** Notifications owns outbound SMS, Push and Email delivery for payment events. The only boundary between Payment Processing and Notifications already exists: `PaymentService._notice()` stages a `NotificationOutbox` row in the same transaction as the payment transition, and `PaymentWorker.deliver_notifications()` later calls `NotificationPort.enqueue(session, PaymentNotice)` inside a savepoint. `PaymentNotice` carries only `id`, `reference`, `recipient`, `kind` and `reason`. Notifications is implemented in `app/notifications/` with renderer, observer interfaces, simulated SMS/Push providers, retry worker, recipient directory adapter and the `0013_notifications` migration (`down_revision = "0012"`). The decision now recorded here is what notifications may rely on, what they must derive themselves, and how delivery state is represented.
 
 **Existing contract this record builds on (not changed):**
 

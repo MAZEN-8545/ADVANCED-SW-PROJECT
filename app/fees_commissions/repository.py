@@ -16,6 +16,8 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from app.shared.audit import record_audit
+
 from .config import FeesRules
 from .models import FeeConfig, FeeConfigAudit
 
@@ -133,6 +135,7 @@ class FeeConfigRepository:
         action: str,
         changed_at: datetime,
     ) -> None:
+        payload = rules.model_dump(mode="json")
         session.add(
             FeeConfigAudit(
                 changed_at=changed_at,
@@ -140,9 +143,19 @@ class FeeConfigRepository:
                 action=action,
                 reason=reason,
                 version=version,
-                payload=rules.model_dump(mode="json"),
+                payload=payload,
                 previous_payload=previous_payload,
             )
+        )
+        self._record_shared_audit(
+            session,
+            actor=actor,
+            action=action,
+            reason=reason,
+            version=version,
+            payload=payload,
+            previous_payload=previous_payload,
+            changed_at=changed_at,
         )
 
     def save(
@@ -187,8 +200,46 @@ class FeeConfigRepository:
                 previous_payload=previous_payload,
             )
         )
+        self._record_shared_audit(
+            session,
+            actor=actor,
+            action=action,
+            reason=reason,
+            version=version,
+            payload=payload,
+            previous_payload=previous_payload,
+            changed_at=now,
+        )
         session.flush()
         return rules
+
+    @staticmethod
+    def _record_shared_audit(
+        session: Session,
+        *,
+        actor: UUID | None,
+        action: str,
+        reason: str,
+        version: int,
+        payload: dict,
+        previous_payload: dict | None,
+        changed_at: datetime,
+    ) -> None:
+        record_audit(
+            session,
+            actor_id=actor,
+            actor_role="admin" if actor is not None else "system",
+            action=action,
+            reason=reason,
+            object_type="fee_config",
+            object_id="1",
+            details={
+                "version": version,
+                "payload": payload,
+                "previous_payload": previous_payload,
+            },
+            occurred_at=changed_at,
+        )
 
     def _row_for_update(self, session: Session) -> FeeConfig | None:
         return session.scalars(

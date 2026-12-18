@@ -15,6 +15,10 @@ from app.accounts_wallet.errors import WalletError
 from app.biller_catalog.api import catalog_error_handler
 from app.biller_catalog.api import router as catalog_router
 from app.biller_catalog.errors import CatalogError
+from app.fees_commissions.api import router as admin_fees_router
+from app.fees_commissions.service import ConfiguredFeeService
+from app.fraud_checks.api import router as admin_limits_router
+from app.fraud_checks.configured import ConfiguredFraudService
 from app.notifications.composition import NotificationRuntime, build_notification_runtime
 from app.notifications.worker import NotificationWorker
 from app.payment_processing import PaymentError, PaymentRules, PaymentService
@@ -100,6 +104,8 @@ def create_app(
     notification_worker: NotificationWorker | None = None,
     reconciliation_service: ReconciliationService | None = None,
     notification_runtime: NotificationRuntime | None = None,
+    fee_config_service: ConfiguredFeeService | None = None,
+    fraud_config_service: ConfiguredFraudService | None = None,
 ) -> FastAPI:
     resolved_notification_worker = notification_worker
     if resolved_notification_worker is None and notification_runtime is not None:
@@ -123,15 +129,28 @@ def create_app(
 
     application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
     resolved_auth = auth
-    if resolved_auth is None and payment_service is not None:
-        ports = getattr(payment_service, "ports", None)
-        if ports is not None:
-            resolved_auth = getattr(ports, "auth", None)
+    ports = getattr(payment_service, "ports", None) if payment_service is not None else None
+    if resolved_auth is None and ports is not None:
+        resolved_auth = getattr(ports, "auth", None)
     if resolved_auth is None:
         resolved_auth = build_auth(get_settings())
+
+    # Reuse the exact configured services bound into PaymentPorts so admin reads and
+    # writes share the payment path's caches, repositories and transaction boundary.
+    if fee_config_service is None and ports is not None:
+        candidate = getattr(ports, "fees", None)
+        if hasattr(candidate, "update_fee_rule"):
+            fee_config_service = candidate
+    if fraud_config_service is None and ports is not None:
+        candidate = getattr(ports, "fraud", None)
+        if hasattr(candidate, "update_daily_limit"):
+            fraud_config_service = candidate
+
     application.state.payment_service = payment_service
     application.state.auth = resolved_auth
     application.state.reconciliation_service = reconciliation_service
+    application.state.fee_config_service = fee_config_service
+    application.state.fraud_config_service = fraud_config_service
     application.get("/health", tags=["system"])(health)
     application.add_exception_handler(PaymentError, payment_error_handler)
     application.add_exception_handler(WalletError, wallet_error_handler)
@@ -142,6 +161,8 @@ def create_app(
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)
+    application.include_router(admin_fees_router)
+    application.include_router(admin_limits_router)
     application.include_router(reconciliation_router)
     return application
 
@@ -173,6 +194,8 @@ def create_default_app() -> FastAPI:
         auth=auth,
         notification_runtime=notification_runtime,
         reconciliation_service=reconciliation,
+        fee_config_service=ports.fees,
+        fraud_config_service=ports.fraud,
     )
 
 

@@ -76,8 +76,8 @@ share the caller-owned transaction and roll back together on failure.
 Accounts & Wallet does not enforce daily payment limits. The upgraded level is persisted
 for Fraud Checks to read on the next payment, where the `verified` limit
 (`30000.00` EGP, compared with `5000.00` EGP for `basic` in `config/business_rules.yaml`)
-applies. Fraud Checks is still a package stub on this branch, so that reading and
-enforcement remains an integration gap owned by Fraud Checks.
+applies. Fraud Checks is implemented: `DailyLimitCheck` reads the account level and
+sums committed bill amounts for the Cairo business day, excluding the fee (A2-A5).
 
 ## Account blocking (US-26 / FR-21)
 
@@ -141,15 +141,15 @@ Blocked accounts can still read their balance and transaction history (A24). Top
 the US-02 verification upgrade reject them with `403 {"detail":"account blocked"}`; an
 expired temporary block no longer does so. Reaction to a blocked payment is owned by
 Payment Processing and Fraud Checks: Payment Processing delegates rejection to
-`FraudPort.rejection_reason(...)`, and `app/fraud_checks` is still a package stub on this
-branch. The US-26 payment-path acceptance criterion (a blocked account's payment is
-`Rejected` with reason `"account blocked"`, and works after unblocking) therefore remains a
-teammate-owned integration gap, not something Accounts & Wallet can enforce by itself.
+`FraudPort.rejection_reason(...)`, and `BlockedAccountCheck` returns `"account blocked"`
+before any hold is created. The payment is therefore `Rejected` with that reason and works
+again after unblocking; this is covered by the Fraud Checks and payment integration tests.
 
 Temporary `blocked_until` semantics also support the 10-minute block described by US-24 /
-A11, but Fraud Checks is not implemented here: the velocity rule, attempt counting and
-automatic temporary block creation remain part of that teammate-owned module. Implementing
-temporary expiry does not claim US-24 is complete.
+A11. `VelocityCheck` counts attempts in the sliding 60-second window (excluding idempotent
+replays), rejects the sixth, and calls `block_account(..., reason="velocity limit exceeded",
+blocked_until=now + 10 minutes)`. The automatic block writes the same `ACCOUNT_BLOCKED`
+audit row as a support block, with the system caller.
 
 ## Wallet top-ups, replay and limits
 
@@ -214,10 +214,10 @@ passed (52 tests). The Accounts & Wallet tests prove:
   ownership of the payment lifecycle.
 - **HC-8 (add a biller without changing existing modules):** Catalog is data-driven; adding
   a biller uses the existing biller/service/input-field writes, and adapter registration
-  lives in teammate-owned `app/biller_integration/factory.py` (`_REGISTRY`) plus
-  `config/billers.yaml`. Factory/config unit tests cover the registered billers, but a
-  fourth-biller end-to-end addition was not performed because factory/config are Biller
-  Integration-owned; that remains a teammate-owned verification gap.
+  lives in `app/biller_integration/factory.py` (`_REGISTRY`) plus `config/billers.yaml`.
+  `tests/hard_cases/test_hc8_add_biller.py` now registers a throwaway fourth biller and
+  reaches the full payment path without changing files outside the adapter,
+  registration/config and tests (the payment-path case requires PostgreSQL).
 - **Unique constraint naming:** PostgreSQL enforces uniqueness for `accounts.phone_number`
   and `wallets.account_id`, but migration `0003`/models define these two as unnamed
   constraints (`unique=True`). Renaming them would require changing shared migration schema

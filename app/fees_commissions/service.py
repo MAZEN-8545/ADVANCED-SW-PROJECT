@@ -211,6 +211,12 @@ class ConfiguredFeeService:
         self._clock = clock
         self._ledger = ledger
 
+    def current(self, session: Session) -> FeesRules:
+        """Return the active rules using the same cache path as payment quoting."""
+        if session.info.get(PENDING_CONFIG_WRITE):
+            return self._repository.load(session)
+        return self._cache.get(session)
+
     def quote(
         self,
         session: Session,
@@ -218,10 +224,7 @@ class ConfiguredFeeService:
         amount: Decimal,
         payer: Principal,
     ) -> PaymentFee:
-        if session.info.get(PENDING_CONFIG_WRITE):
-            rules = self._repository.load(session)
-        else:
-            rules = self._cache.get(session)
+        rules = self.current(session)
         return FeeService.from_rules(rules, self._clock).quote(session, service, amount, payer)
 
     def update_fee_rule(
