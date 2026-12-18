@@ -21,9 +21,7 @@ class FraudAttempt(Base):
     """One new payment attempt that reached the fraud decision (A11)."""
 
     __tablename__ = "fraud_attempts"
-    __table_args__ = (
-        Index("ix_fraud_attempts_payer_attempted", "payer_id", "attempted_at"),
-    )
+    __table_args__ = (Index("ix_fraud_attempts_payer_attempted", "payer_id", "attempted_at"),)
 
     reference: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
     payer_id: Mapped[UUID] = mapped_column(Uuid)
@@ -47,4 +45,3 @@ class FraudConfig(Base):
 
 # Convenience alias matching the vocabulary used in the requirements diagram.
 PaymentAttempt = FraudAttempt
-

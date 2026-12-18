@@ -603,9 +603,7 @@ def test_review_rejects_blank_note_second_review_and_unknown_difference(sessions
 
         for invalid in ("", "   ", "x" * 1001, None):
             with pytest.raises(InvalidReviewNoteError):
-                service.review_difference(
-                    session, difference_id, note=invalid, reviewer=reviewer
-                )
+                service.review_difference(session, difference_id, note=invalid, reviewer=reviewer)
 
         service.review_difference(session, difference_id, note="checked", reviewer=reviewer)
         with pytest.raises(DifferenceAlreadyReviewedError):
@@ -669,9 +667,12 @@ def test_service_uses_caller_transaction_and_does_not_commit(sessions):
         assert session.get(Payment, reference).status == PaymentStatus.UNKNOWN
         assert session.scalars(select(ReconciliationReport)).all() == []
         assert session.scalars(select(SettlementFile)).all() == []
-        assert session.scalars(
-            select(AuditEntry).where(AuditEntry.action == "RECONCILIATION_REPORT_GENERATED")
-        ).all() == []
+        assert (
+            session.scalars(
+                select(AuditEntry).where(AuditEntry.action == "RECONCILIATION_REPORT_GENERATED")
+            ).all()
+            == []
+        )
     assert len(wallet.captures) == 1  # port side effect was in the rolled-back transaction
 
 

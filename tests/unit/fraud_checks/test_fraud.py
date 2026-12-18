@@ -37,9 +37,7 @@ class Clock:
 
 
 def _customer(session, *, verified=False, phone="01000000001"):
-    account, _ = register_customer(
-        session, phone_number=phone, display_name="Customer"
-    )
+    account, _ = register_customer(session, phone_number=phone, display_name="Customer")
     if verified:
         account.verification_level = VerificationLevel.VERIFIED
     session.flush()
@@ -99,14 +97,14 @@ def test_daily_limit_counts_committed_bill_amounts_and_excludes_current_referenc
     earlier = NOW - timedelta(minutes=10)
     _payment(db_session, account.id, amount="4800.00", created_at=earlier)
     # Non-committed states do not count.
-    _payment(db_session, account.id, amount="1000.00", status=PaymentStatus.REJECTED,
-             created_at=earlier)
-    _payment(db_session, account.id, amount="1000.00", status=PaymentStatus.FAILED,
-             created_at=earlier)
-    # Yesterday's payment does not count.
     _payment(
-        db_session, account.id, amount="1000.00", created_at=NOW - timedelta(days=1)
+        db_session, account.id, amount="1000.00", status=PaymentStatus.REJECTED, created_at=earlier
     )
+    _payment(
+        db_session, account.id, amount="1000.00", status=PaymentStatus.FAILED, created_at=earlier
+    )
+    # Yesterday's payment does not count.
+    _payment(db_session, account.id, amount="1000.00", created_at=NOW - timedelta(days=1))
 
     # 4800 + 300 exceeds the 5000 basic limit.
     assert (
@@ -141,9 +139,7 @@ def test_verified_and_agent_accounts_use_the_higher_limit(db_session):
         is None
     )
     agent_principal = Principal(agent.id, "agent")
-    assert (
-        service.rejection_reason(db_session, agent_principal, uuid4(), Decimal("600.00")) is None
-    )
+    assert service.rejection_reason(db_session, agent_principal, uuid4(), Decimal("600.00")) is None
     assert (
         service.rejection_reason(
             db_session, Principal(verified.id, "customer"), uuid4(), Decimal("500.00")

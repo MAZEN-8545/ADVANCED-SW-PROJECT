@@ -155,9 +155,7 @@ class ReconciliationService:
         self.payments = payments
         self.clock = clock or getattr(payments, "clock", None) or utc_now
         self._known_billers = (
-            frozenset(code.upper() for code in known_billers)
-            if known_billers is not None
-            else None
+            frozenset(code.upper() for code in known_billers) if known_billers is not None else None
         )
 
     # ------------------------------------------------------------------ report run
@@ -297,9 +295,7 @@ class ReconciliationService:
                 if discrepancy.kind is not DiscrepancyKind.MISSING_AT_BILLER
             ]
         discrepancies.extend(self._reference_mismatches(matches, duplicate_references))
-        discrepancies.extend(
-            self._amount_mismatches(discrepancies, matches, duplicate_references)
-        )
+        discrepancies.extend(self._amount_mismatches(discrepancies, matches, duplicate_references))
 
         report = ReconciliationReport(
             id=uuid4(),
@@ -360,9 +356,7 @@ class ReconciliationService:
                 status=DifferenceStatus.OPEN,
             )
             report.differences.append(difference)
-        report.differences.sort(
-            key=lambda item: (item.paylink_reference, item.kind.value)
-        )
+        report.differences.sort(key=lambda item: (item.paylink_reference, item.kind.value))
 
         record_audit(
             session,
@@ -425,9 +419,7 @@ class ReconciliationService:
             )
         return reports
 
-    def get_difference(
-        self, session: Session, difference_id: UUID
-    ) -> ReconciliationDifference:
+    def get_difference(self, session: Session, difference_id: UUID) -> ReconciliationDifference:
         difference = session.get(ReconciliationDifference, difference_id)
         if difference is None:
             raise DifferenceNotFoundError("reconciliation difference not found")
@@ -511,9 +503,7 @@ class ReconciliationService:
 
     def _require_payment_service(self) -> PaymentService:
         if self.payments is None:
-            raise InvalidSettlementError(
-                "a PaymentService is required to apply settlement results"
-            )
+            raise InvalidSettlementError("a PaymentService is required to apply settlement results")
         return self.payments
 
     def _apply_row_evidence(
@@ -584,9 +574,7 @@ class ReconciliationService:
         matches: list[_RowMatch],
         duplicate_references: set[str],
     ) -> list[Discrepancy]:
-        reported = {
-            (item.paylink_reference, item.kind) for item in discrepancies
-        }
+        reported = {(item.paylink_reference, item.kind) for item in discrepancies}
         extra = []
         seen = set()
         for item in matches:

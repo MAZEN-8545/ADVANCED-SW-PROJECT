@@ -133,10 +133,7 @@ def test_support_runs_report_and_sees_each_difference_field(api_env):
         "/api/support/reconciliation/reports",
         headers=_auth(auth),
         json=_run_body(
-            csv_text=(
-                f"{HEADER}\n"
-                f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n"
-            )
+            csv_text=(f"{HEADER}\n" f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n")
         ),
     )
     assert response.status_code == 201
@@ -156,9 +153,7 @@ def test_support_runs_report_and_sees_each_difference_field(api_env):
     assert difference["status"] == "OPEN"
 
     report_id = body["id"]
-    fetched = client.get(
-        f"/api/support/reconciliation/reports/{report_id}", headers=_auth(auth)
-    )
+    fetched = client.get(f"/api/support/reconciliation/reports/{report_id}", headers=_auth(auth))
     assert fetched.status_code == 200
     assert fetched.json() == body
     listed = client.get("/api/support/reconciliation/reports", headers=_auth(auth))
@@ -180,10 +175,7 @@ def test_support_reviews_difference_and_payment_state_is_unchanged(api_env):
         "/api/support/reconciliation/reports",
         headers=_auth(auth),
         json=_run_body(
-            csv_text=(
-                f"{HEADER}\n"
-                f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n"
-            )
+            csv_text=(f"{HEADER}\n" f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n")
         ),
     )
     difference_id = created.json()["differences"][0]["id"]
@@ -226,10 +218,7 @@ def test_support_reviews_difference_and_payment_state_is_unchanged(api_env):
 
 def test_reconciliation_routes_require_support_auth_and_validate_inputs(api_env):
     client, _sessions, auth, _wallet = api_env
-    assert (
-        client.post("/api/support/reconciliation/reports", json=_run_body()).status_code
-        == 401
-    )
+    assert client.post("/api/support/reconciliation/reports", json=_run_body()).status_code == 401
     assert (
         client.post(
             "/api/support/reconciliation/reports",
@@ -250,9 +239,7 @@ def test_reconciliation_routes_require_support_auth_and_validate_inputs(api_env)
         json=_run_body(biller_code="UNKNOWN"),
     )
     assert bad_biller.status_code == 422
-    missing = client.get(
-        f"/api/support/reconciliation/reports/{uuid4()}", headers=_auth(auth)
-    )
+    missing = client.get(f"/api/support/reconciliation/reports/{uuid4()}", headers=_auth(auth))
     assert missing.status_code == 404
     missing_difference = client.post(
         f"/api/support/reconciliation/differences/{uuid4()}/review",
@@ -280,10 +267,7 @@ def test_support_api_uses_csv_alias_and_unknown_auto_completion(api_env):
             "biller_code": "ELECTROCO",
             "settlement_date": TODAY.isoformat(),
             "file_name": "electroco.csv",
-            "csv": (
-                f"{HEADER}\n"
-                f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n"
-            ),
+            "csv": (f"{HEADER}\n" f"B-1,{reference},100.00,SUCCESS,2026-12-18T09:00:00Z\n"),
         },
     )
     assert response.status_code == 201

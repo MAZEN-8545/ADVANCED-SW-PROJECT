@@ -58,9 +58,7 @@ class ConfiguredFraudService:
             rules = self._repository.load(session)
         else:
             rules = self._cache.get(session)
-        return FraudService(rules, self._clock).rejection_reason(
-            session, payer, reference, amount
-        )
+        return FraudService(rules, self._clock).rejection_reason(session, payer, reference, amount)
 
     def update_daily_limit(
         self,
