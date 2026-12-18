@@ -149,3 +149,44 @@ def test_concurrent_duplicate_fee_income_posts_once(settlement_env):
             )
         )
         assert count == 1
+
+
+def test_concurrent_duplicate_commission_pays_once(settlement_env):
+    env = settlement_env
+    fee = PaymentFee(Decimal("2.50"), Decimal("1.00"))
+    with env.sessions.begin() as session:
+        _service().settle(session, env.agent_id, REFERENCE, fee)
+
+    barrier = Barrier(2)
+
+    def pay() -> None:
+        with env.sessions.begin() as session:
+            barrier.wait(timeout=10)
+            WalletService(session).pay_commission(env.agent_id, str(REFERENCE), Decimal("1.00"))
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [executor.submit(pay), executor.submit(pay)]
+        for future in futures:
+            future.result()
+
+    with env.sessions() as session:
+        assert _balance(session, env.platform_id) == Decimal("1.50")
+        assert _balance(session, env.agent_id) == Decimal("1.00")
+        commission_credits = session.scalar(
+            select(func.count())
+            .select_from(LedgerEntry)
+            .where(
+                LedgerEntry.reference == str(REFERENCE),
+                LedgerEntry.type == LedgerEntryType.COMMISSION_CREDIT,
+            )
+        )
+        commission_debits = session.scalar(
+            select(func.count())
+            .select_from(LedgerEntry)
+            .where(
+                LedgerEntry.reference == str(REFERENCE),
+                LedgerEntry.type == LedgerEntryType.COMMISSION_DEBIT,
+            )
+        )
+        assert commission_credits == 1
+        assert commission_debits == 1
