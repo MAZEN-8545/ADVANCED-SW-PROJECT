@@ -33,6 +33,10 @@ def get_adapter(biller_code: str, config: dict) -> BillerAdapter:
     }
     if adapter_class is TopUpNetAdapter:
         callback_url = biller_config.get("callback_url")
+        if callback_url is None:
+            callback_base_url = config.get("callback_base_url")
+            if isinstance(callback_base_url, str) and callback_base_url.strip():
+                callback_url = f"{callback_base_url.strip().rstrip('/')}/api/callbacks/topupnet"
         if callback_url is not None:
             if not isinstance(callback_url, str) or not callback_url.strip():
                 raise ValueError(f"Invalid callback_url for biller: {biller_code}")
