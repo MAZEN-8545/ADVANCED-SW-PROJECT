@@ -1,10 +1,21 @@
 import asyncio
+import csv
+import io
 
 import httpx
 import pytest
 import pytest_asyncio
 
 from mock_billers.topupnet.main import create_app
+
+HEADER = "biller_reference,paylink_reference,amount,status,paid_at"
+
+
+def settlement_rows(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text.splitlines()[0] == HEADER
+    return list(csv.DictReader(io.StringIO(response.text)))
 
 
 @pytest_asyncio.fixture
@@ -263,3 +274,96 @@ async def test_reset_restores_normal_mode(mock_env):
 
     await wait_for_callbacks()
     assert len(callbacks) == 1
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_accepted_recharge_once(mock_env):
+    client, callbacks = mock_env
+    payload = recharge(reference="PL-T-SETTLE-1")
+    first = await client.post("/v1/recharges", json=payload)
+    second = await client.post("/v1/recharges", json=payload)
+    assert first.status_code == second.status_code == 200
+
+    await wait_for_callbacks()
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert len(rows) == 1
+    assert rows[0]["biller_reference"] == first.json()["biller_reference"]
+    assert rows[0]["paylink_reference"] == "PL-T-SETTLE-1"
+    assert rows[0]["amount"] == "100.00"
+    assert rows[0]["status"] == "SUCCESS"
+    assert rows[0]["paid_at"].endswith("Z")
+    assert rows[0]["paid_at"]
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_failed_callback_result(mock_env):
+    client, _callbacks = mock_env
+    response = await client.post(
+        "/v1/recharges",
+        json=recharge(reference="PL-T-SETTLE-FAIL", phone="01000000002"),
+    )
+    assert response.status_code == 200
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": response.json()["biller_reference"],
+            "paylink_reference": "PL-T-SETTLE-FAIL",
+            "amount": "100.00",
+            "status": "FAILED",
+            "paid_at": "",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settlement_mismatch_changes_csv_only_until_reset(mock_env):
+    client, callbacks = mock_env
+    payload = recharge(reference="PL-T-MISMATCH")
+    first = await client.post("/v1/recharges", json=payload)
+    assert first.status_code == 200
+
+    configured = await client.post(
+        "/control/mode",
+        json={
+            "mode": "settlement_mismatch",
+            "value": {"paylink_reference": "PL-T-MISMATCH", "status": "FAILED"},
+        },
+    )
+    assert configured.status_code == 200
+    assert configured.json()["mode"] == "settlement_mismatch"
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows[0]["status"] == "FAILED"
+    assert rows[0]["biller_reference"] == first.json()["biller_reference"]
+
+    replay = await client.post("/v1/recharges", json=payload)
+    assert replay.status_code == 200
+    assert replay.json() == first.json()
+
+    assert (await client.post("/control/reset")).status_code == 200
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows[0]["status"] == "SUCCESS"
+    await wait_for_callbacks()
+    assert len(callbacks) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "PL-T-1",
+        {},
+        {"paylink_reference": "", "status": "SUCCESS"},
+        {"paylink_reference": "PL-T-1", "status": "PENDING"},
+    ],
+)
+async def test_settlement_mismatch_rejects_invalid_value(mock_env, value):
+    client, _callbacks = mock_env
+    response = await client.post(
+        "/control/mode",
+        json={"mode": "settlement_mismatch", "value": value},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_MODE"

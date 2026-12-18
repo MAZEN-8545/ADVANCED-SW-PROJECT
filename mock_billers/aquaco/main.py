@@ -8,6 +8,12 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
 
+from mock_billers.settlements import (
+    SettlementRecord,
+    parse_settlement_mismatch,
+    render_settlement_csv,
+)
+
 BILL_AMOUNT = Decimal("240.00")
 AMOUNT_PATTERN = re.compile(r"^\d+\.\d{2}$")
 ERRORS = {
@@ -52,6 +58,7 @@ def create_app(normal_delay=3.0):
     app = FastAPI()
     mode = {"name": "normal", "value": None}
     payments = {}
+    settlements: dict[str, SettlementRecord] = {}
 
     async def deliver(response):
         if mode["name"] == "silent":
@@ -134,35 +141,55 @@ def create_app(normal_delay=3.0):
         if mode["name"] == "refuse":
             code = mode["value"]
 
+        settlement_status = "FAILED"
+        settlement_biller_reference = ""
+        settlement_paid_at = ""
         if code:
             response = error_response("PaymentResponse", reference, code)
         else:
+            biller_reference = f"AQU-{7001 + len(payments)}"
+            paid_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
             response = xml_response(
                 "PaymentResponse",
                 {
                     "PayLinkReference": reference,
-                    "BillerReference": f"AQU-{7001 + len(payments)}",
+                    "BillerReference": biller_reference,
                     "PaidValue": value,
                     "Currency": "EGP",
                     "Result": "SUCCESS",
-                    "PaidAt": datetime.now(UTC)
-                    .isoformat(timespec="seconds")
-                    .replace("+00:00", "Z"),
+                    "PaidAt": paid_at,
                 },
             )
+            settlement_status = "SUCCESS"
+            settlement_biller_reference = biller_reference
+            settlement_paid_at = paid_at
 
         payments[reference] = (response.status_code, response.body)
+        if reference not in settlements and AMOUNT_PATTERN.fullmatch(value):
+            settlements[reference] = SettlementRecord(
+                biller_reference=settlement_biller_reference,
+                paylink_reference=reference,
+                amount=value,
+                status=settlement_status,
+                paid_at=settlement_paid_at,
+            )
         return await deliver(response)
 
     @app.post("/control/mode")
     async def set_mode(request: Request):
-        data = await request.json()
+        try:
+            data = await request.json()
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
         name, value = data.get("mode"), data.get("value")
         valid = (
             (name == "normal" and "value" not in data)
             or (name == "silent" and "value" not in data)
             or (name == "slow" and type(value) is int and value == 12000)
             or (name == "refuse" and isinstance(value, str) and value in ERRORS)
+            or (name == "settlement_mismatch" and parse_settlement_mismatch(value) is not None)
         )
         if not valid:
             return Response(
@@ -172,6 +199,14 @@ def create_app(normal_delay=3.0):
             )
         mode.update(name=name, value=value)
         return {"mode": name, "value": value}
+
+    @app.get("/settlements/latest")
+    async def latest_settlement():
+        mismatch = mode["value"] if mode["name"] == "settlement_mismatch" else None
+        return Response(
+            render_settlement_csv(settlements.values(), mismatch),
+            media_type="text/csv",
+        )
 
     @app.post("/control/reset")
     async def reset_mode():

@@ -14,8 +14,8 @@ module and documentation gaps without changing unrelated team work.
 | Fees & Commissions + FR-24 admin API | Implemented | `FeeStrategy` implementations, promotion/commission, `ConfiguredFeeService`, `/api/admin/fees` routes, shared audit rows and `FeeConfigAudit`. |
 | Fraud Checks + FR-24 limits API | Implemented | `BlockedAccountCheck`, `SinglePaymentLimitCheck`, `DailyLimitCheck`, `VelocityCheck`; rejects blocked accounts with `"account blocked"`, enforces Cairo daily totals, creates the US-24 10-minute temporary block, and writes shared audit rows. `/api/admin/limits` routes update cached rules. |
 | Notifications | Implemented (simulated delivery) | SMS/Push observers, simulated providers, templates, retry worker and `0013_notifications`; Email is interface-only. See ADR 005 for pending approval items. |
-| Reconciliation | Implemented | CSV parser/compare/service, support report/review APIs, Unknown resolution through `PaymentService.apply_result`, flagged-only differences for hard case 7. |
-| Mock billers | Existing contracts + additive ElectroCo load controls | Added `POST /control/meters` and `POST /control/reset_state` for the NFR-2 scenario; default behavior unchanged. Settlement CSV endpoints/mismatch mode remain documented contract items not implemented in mock code. |
+| Reconciliation | Implemented | CSV parser/compare/service, support report/review APIs, Unknown resolution through `PaymentService.apply_result`, flagged-only differences for hard case 7, and `scripts/reconcile_settlements.py` for nightly download/import. |
+| Mock billers | Existing contracts + settlement + ElectroCo load controls | Implemented `GET /settlements/latest` and `settlement_mismatch` on ElectroCo, AquaCo and TopUpNet, plus `POST /control/meters` and `POST /control/reset_state` for the NFR-2 scenario; default payment behavior unchanged. NetCo optional batch mock remains unimplemented. |
 | Deployment, docs and tests | Added/updated | [`deployment.md`](deployment.md), pattern notes, hard-case map, prompt-log cleanup, ADR/status updates, and the k6 NFR-2 scenario. |
 
 ## 2. FR-24 admin configuration details
@@ -71,32 +71,30 @@ skip without it; CI provides a PostgreSQL 16 service and runs them.
 
 ## 5. Verification performed
 
-Run on 2026-12-18 in the development environment with dependency path
-`/tmp/opencode/pydeps`:
+Run on 2026-12-18 in the local `.venv` environment. PostgreSQL checks used a fresh
+disposable PostgreSQL 16 cluster in the temporary directory, never the development
+database:
 
 | Check | Result |
 | --- | --- |
-| Full pytest suite (SQLite/unit + non-PostgreSQL in-process tests) | **1450 passed, 57 skipped** (the skips are PostgreSQL tests that need `PAYLINK_TEST_DATABASE_URL`) |
-| Bytecode compilation (`python -m compileall -q app mock_billers scripts tests`) | Passed |
-| Mock ElectroCo unit suite incl. bulk-meter controls | Passed |
-| Admin config, composition root, Fraud Checks, Fees, Notifications, Catalog seed and hard-case inventory focused suites | Passed in the full run above |
+| `alembic upgrade head` on disposable PostgreSQL 16 | Passed |
+| Full pytest suite with `DATABASE_URL` and `PAYLINK_TEST_DATABASE_URL` set to the disposable database | **1542 passed, 0 skipped**; total coverage **94.79%** |
+| Mock-biller and settlement-job focused tests | Passed |
+| Nightly-job end-to-end check: all three mock billers on local HTTP ports, one recorded payment each, ElectroCo `settlement_mismatch` active, then `scripts/reconcile_settlements.py --date 2026-12-18` against disposable PostgreSQL | Exit 0; 3 reports, 3 settlement files, 3 imported settlement rows and 3 differences persisted |
+| `ruff check .` and `ruff format --check .` | Passed |
+| `git diff --check` | Passed |
 
 ### Not run / unverified in this environment
 
 - **Docker / Compose smoke:** the `docker` binary is unavailable, so the CI Docker
-  job and `docker compose up --build --wait` were not executed here. No fresh
-  `/health` result from this environment is claimed.
-- **PostgreSQL integration/concurrency suites:** no `PAYLINK_TEST_DATABASE_URL` was
-  available locally; the 57 skipped tests include the PostgreSQL concurrency and
-  schema-isolation suites. CI runs them with PostgreSQL 16.
-- **Alembic migration apply on PostgreSQL:** not executed locally; CI runs
-  `alembic upgrade head` against its PostgreSQL service.
-- **Ruff lint/format:** the `ruff` binary is unavailable; imports, line lengths and
-  compile checks were inspected manually, and CI remains the authority for
-  `ruff check . && ruff format --check .`.
+  job and `docker compose up --build --wait` were not executed here. The latest
+  pushed commit (`4846411`) passed CI, but these uncommitted changes have not yet
+  run in CI.
 - **k6 NFR-2 load test:** `k6` is unavailable, so no 6,000-payment throughput,
   p95 latency or error-rate result is claimed. The scenario and thresholds are
   defined in [`tests/performance/README.md`](../tests/performance/README.md).
+- **NFR-3/NFR-9/NFR-10 container fault injection and restart checks:** require the
+  Docker runtime and have not been re-measured after these changes.
 
 Do not quote NFR-2, NFR-3, NFR-9 or NFR-10 as measured until the corresponding
 Docker/k6/PostgreSQL commands are actually run and their real output is recorded.
@@ -109,12 +107,12 @@ Docker/k6/PostgreSQL commands are actually run and their real output is recorded
    deferred amount/biller fields.
 2. **Broker choice (ADR 002):** still open; this phase intentionally uses the
    transactional outbox and local module calls, with no broker.
-3. **Mock settlement endpoints:** `GET /settlements/latest` and
-   `settlement_mismatch` are documented in `docs/mock-billers.md` but not implemented
-   in the current mock servers; the document now states this explicitly.
-4. **Production infrastructure:** replace the dev `AUTH_TOKEN_SECRET` and TopUpNet
+3. **Production infrastructure:** replace the dev `AUTH_TOKEN_SECRET` and TopUpNet
    callback secret, remove published mock/PostgreSQL ports, and replace simulated
    SMS/Push providers as required by the deployment target.
-5. **Performance/resilience measurements:** run NFR-2 with the k6 scenario, then
+4. **Performance/resilience measurements:** run NFR-2 with the k6 scenario, then
    record real results; run the container restart/fault-injection checks for NFR-3,
    NFR-9 and NFR-10.
+5. **Optional NetCo batch billing (US-37):** contract remains documented in
+   `docs/mock-billers.md`; no NetCo mock/batch integration is implemented because it
+   is marked out of scope/optional in `docs/requirements.md`.

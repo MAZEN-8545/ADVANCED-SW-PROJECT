@@ -5,7 +5,13 @@ from decimal import Decimal
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+
+from mock_billers.settlements import (
+    SettlementRecord,
+    parse_settlement_mismatch,
+    render_settlement_csv,
+)
 
 BILL_AMOUNT = Decimal("350.00")
 BILL_AMOUNT_PIASTERS = 35000
@@ -36,7 +42,26 @@ def create_app():
     customers = dict(CUSTOMERS)
     payments = {}
     paid_meters = set()
+    settlements: dict[str, SettlementRecord] = {}
     app = FastAPI()
+
+    def record_settlement(
+        reference: str,
+        amount: str | None,
+        status: str,
+        *,
+        biller_reference: str = "",
+        paid_at: str = "",
+    ) -> None:
+        if amount is None or reference in settlements:
+            return
+        settlements[reference] = SettlementRecord(
+            biller_reference=biller_reference,
+            paylink_reference=reference,
+            amount=amount,
+            status=status,
+            paid_at=paid_at,
+        )
 
     async def deliver(meter, status, body):
         if mode["name"] == "silent":
@@ -103,6 +128,13 @@ def create_app():
             status, body = payments[reference]
             return JSONResponse(status_code=status, content=body)
 
+        settlement_amount = (
+            amount if isinstance(amount, str) and AMOUNT_PATTERN.fullmatch(amount) else None
+        )
+        settlement_status = "FAILED"
+        settlement_biller_reference = ""
+        settlement_paid_at = ""
+
         if mode["name"] == "refuse":
             code = mode["value"]
             status, body = ERRORS[code][0], error_body(reference, code)
@@ -125,17 +157,28 @@ def create_app():
 
         else:
             status = 200
+            paid_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
             body = {
                 "paylink_reference": reference,
                 "biller_reference": f"ECO-{5001 + len(payments)}",
                 "amount": amount,
                 "currency": "EGP",
                 "status": "SUCCESS",
-                "paid_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "paid_at": paid_at,
             }
             paid_meters.add(meter)
+            settlement_status = "SUCCESS"
+            settlement_biller_reference = body["biller_reference"]
+            settlement_paid_at = paid_at
 
         payments[reference] = (status, body)
+        record_settlement(
+            reference,
+            settlement_amount,
+            settlement_status,
+            biller_reference=settlement_biller_reference,
+            paid_at=settlement_paid_at,
+        )
 
         return await deliver(meter, status, body)
 
@@ -176,6 +219,15 @@ def create_app():
             status, body = payments[reference]
             return JSONResponse(status_code=status, content=body)
 
+        settlement_amount = (
+            f"{Decimal(amount_piasters) / Decimal('100'):.2f}"
+            if type(amount_piasters) is int and amount_piasters > 0
+            else None
+        )
+        settlement_status = "FAILED"
+        settlement_biller_reference = ""
+        settlement_paid_at = ""
+
         if mode["name"] == "refuse":
             code = mode["value"]
             status, body = ERRORS[code][0], error_body(reference, code)
@@ -199,6 +251,7 @@ def create_app():
             status, body = ERRORS[code][0], error_body(reference, code)
         else:
             amount_egp = Decimal(amount_piasters) / Decimal("100")
+            paid_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
             status = 200
             body = {
@@ -207,12 +260,22 @@ def create_app():
                 "amount": f"{amount_egp:.2f}",
                 "currency": "EGP",
                 "status": "SUCCESS",
-                "paid_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "paid_at": paid_at,
             }
 
             paid_meters.add(meter)
+            settlement_status = "SUCCESS"
+            settlement_biller_reference = body["biller_reference"]
+            settlement_paid_at = paid_at
 
         payments[reference] = (status, body)
+        record_settlement(
+            reference,
+            settlement_amount,
+            settlement_status,
+            biller_reference=settlement_biller_reference,
+            paid_at=settlement_paid_at,
+        )
 
         return await deliver(meter, status, body)
 
@@ -235,6 +298,7 @@ def create_app():
             or (name == "slow" and type(value) is int and value == 12000)
             or (name == "refuse" and ("value" not in data or value in ERRORS))
             or (name == "silent" and "value" not in data)
+            or (name == "settlement_mismatch" and parse_settlement_mismatch(value) is not None)
         )
 
         if not valid:
@@ -306,6 +370,14 @@ def create_app():
             "end": f"{start + count - 1:08d}",
         }
 
+    @app.get("/settlements/latest")
+    async def latest_settlement():
+        mismatch = mode["value"] if mode["name"] == "settlement_mismatch" else None
+        return Response(
+            render_settlement_csv(settlements.values(), mismatch),
+            media_type="text/csv",
+        )
+
     @app.post("/control/reset")
     async def reset_mode():
         mode.update(name="normal", value=None)
@@ -318,6 +390,7 @@ def create_app():
         customers.update(CUSTOMERS)
         payments.clear()
         paid_meters.clear()
+        settlements.clear()
         return {"status": "RESET"}
 
     return app
