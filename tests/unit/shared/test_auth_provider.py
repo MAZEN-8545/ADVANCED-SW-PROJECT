@@ -275,7 +275,7 @@ def test_build_auth_uses_environment_backed_settings_and_ttl():
 
     assert isinstance(auth, TokenAuth)
     account_id = uuid4()
-    token = auth.issue(account_id, "support", now=NOW)
+    token = auth.issue(account_id, "support", now=datetime.now(UTC))
     claims = _payload(token)
     assert claims["exp"] - claims["iat"] == 120
     assert auth.authenticate(token) == Principal(account_id, "support")

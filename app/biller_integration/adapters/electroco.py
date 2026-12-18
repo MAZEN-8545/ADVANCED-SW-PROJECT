@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import json
 import logging
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 import httpx
 
@@ -11,7 +14,14 @@ from app.biller_integration.base import (
     BillerStatus,
 )
 
+if TYPE_CHECKING:
+    from app.payment_processing.contracts import PayableService
+
 logger = logging.getLogger(__name__)
+
+INQUIRY_STATUS_FIELD = "status"
+INQUIRY_BILL_AMOUNT_FIELD = "bill_amount"
+INQUIRY_FOUND_STATUS = "FOUND"
 
 REASONS = {
     "METER_NOT_FOUND": "The electricity meter number does not exist or is not registered.",
@@ -61,6 +71,18 @@ class ElectroCoAdapter(BillerAdapter):
             raise ValueError("Amount has sub-piaster precision.")
 
         return int(piasters)
+
+    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Inquire the ElectroCo bill amount with a JSON GET."""
+        async with httpx.AsyncClient(
+            timeout=None,
+            transport=self.transport,
+        ) as client:
+            response = await client.get(
+                f"{self.base_url}/v1/inquiries/{service.customer_identifier}",
+            )
+
+        return self._translate_inquiry(service.service_id, response)
 
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Send a payment request to ElectroCo."""
@@ -114,6 +136,51 @@ class ElectroCoAdapter(BillerAdapter):
             )
 
         return self._parse_response(request.payment_ref, response)
+
+    def _translate_inquiry(
+        self,
+        payment_ref: str,
+        response: httpx.Response,
+    ) -> Decimal | BillerResult:
+        """Translate an ElectroCo inquiry response into a Decimal or result."""
+        try:
+            data = response.json()
+        except ValueError:
+            logger.warning(
+                "ElectroCo returned a non-JSON inquiry response: payment_ref=%s",
+                payment_ref,
+            )
+            return self._unknown(payment_ref, "Invalid ElectroCo response.")
+
+        if not isinstance(data, dict):
+            return self._unknown(payment_ref, "Unrecognized ElectroCo response.")
+
+        if data.get(INQUIRY_STATUS_FIELD) == INQUIRY_FOUND_STATUS:
+            raw_amount = data.get(INQUIRY_BILL_AMOUNT_FIELD)
+            if isinstance(raw_amount, str):
+                try:
+                    amount = Decimal(raw_amount)
+                except InvalidOperation:
+                    amount = None
+                if amount is not None and amount.is_finite():
+                    return amount
+            return self._unknown(payment_ref, "Invalid ElectroCo inquiry amount.")
+
+        error = data.get("error")
+        if isinstance(error, dict) and isinstance(error.get("code"), str):
+            code = error["code"]
+            biller_message = error.get("message")
+            reason = REASONS.get(code)
+            if reason is None:
+                reason = biller_message if isinstance(biller_message, str) else "Inquiry failed."
+            return BillerResult(
+                payment_ref=payment_ref,
+                status=BillerStatus.FAILED,
+                error_code=code,
+                reason=reason,
+            )
+
+        return self._unknown(payment_ref, "Unrecognized ElectroCo response.")
 
     def _parse_response(
         self,

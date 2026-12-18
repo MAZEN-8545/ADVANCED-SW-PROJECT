@@ -1,9 +1,15 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.payment_processing.contracts import PayableService
 
 
 class BillerStatus(StrEnum):
@@ -13,6 +19,7 @@ class BillerStatus(StrEnum):
     FAILED = "FAILED"
     PENDING = "PENDING"
     UNKNOWN = "UNKNOWN"
+    UNSUPPORTED = "UNSUPPORTED"
 
 
 @dataclass(frozen=True)
@@ -69,6 +76,30 @@ class BillerAdapter(ABC):
             logging.error("Invalid adapter result: payment_ref=%s", request.payment_ref)
             return _unknown_result(request.payment_ref, "invalid adapter result")
         return result
+
+    async def inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Inquire a bill amount; timeouts and adapter errors become UNKNOWN."""
+        try:
+            result = await asyncio.wait_for(self._inquire(service), timeout=self.timeout_s)
+        except TimeoutError:
+            logging.exception("Biller timeout: service_id=%s", service.service_id)
+            return _unknown_result(service.service_id, "biller timeout")
+        except Exception:
+            logging.exception("Unexpected adapter error: service_id=%s", service.service_id)
+            return _unknown_result(service.service_id, "unexpected adapter error")
+
+        if isinstance(result, Decimal | BillerResult):
+            return result
+        logging.error("Invalid adapter inquiry result: service_id=%s", service.service_id)
+        return _unknown_result(service.service_id, "invalid adapter result")
+
+    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Default inquiry: explicitly unsupported, never raising."""
+        return BillerResult(
+            payment_ref=service.service_id,
+            status=BillerStatus.UNSUPPORTED,
+            reason="inquiry is unsupported by this biller",
+        )
 
     @abstractmethod
     async def _pay(self, request: BillerRequest) -> BillerResult:
