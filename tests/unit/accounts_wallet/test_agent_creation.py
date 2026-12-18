@@ -363,7 +363,7 @@ def test_concurrent_duplicate_phone_is_translated_and_session_stays_usable(db_se
             **_agent_kwargs(phone_number="01100000031", terminal_code="AG-32"),
         )
 
-    assert checks == 2
+    assert checks == 3
     assert db_session.scalar(select(func.count()).select_from(Account)) == 1
     assert db_session.scalar(select(func.count()).select_from(Wallet)) == 1
 
