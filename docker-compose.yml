@@ -1,4 +1,6 @@
-# PayLink local stack: API + PostgreSQL. Mock billers are added in Phase 2.
+# PayLink local stack: API + PostgreSQL + mock billers.
+# Mock ports are published to the host so tests can reach the control API.
+# Remove the mock `ports:` mappings for production deployments.
 services:
   db:
     image: postgres:16-bookworm
@@ -15,13 +17,105 @@ services:
       timeout: 3s
       retries: 10
 
+  electroco:
+    build:
+      context: .
+      dockerfile: mock_billers/Dockerfile
+    command:
+      - uvicorn
+      - mock_billers.electroco.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "9001"
+      - --workers
+      - "1"
+    ports: ["9001:9001"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s=socket.create_connection(('127.0.0.1', 9001), 2); s.close()",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  aquaco:
+    build:
+      context: .
+      dockerfile: mock_billers/Dockerfile
+    command:
+      - uvicorn
+      - mock_billers.aquaco.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "9002"
+      - --workers
+      - "1"
+    ports: ["9002:9002"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s=socket.create_connection(('127.0.0.1', 9002), 2); s.close()",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  topupnet:
+    build:
+      context: .
+      dockerfile: mock_billers/Dockerfile
+    command:
+      - uvicorn
+      - mock_billers.topupnet.main:app
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "9003"
+      - --workers
+      - "1"
+    ports: ["9003:9003"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; s=socket.create_connection(('127.0.0.1', 9003), 2); s.close()",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
   app:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://paylink:paylink_dev_only@db:5432/paylink
     ports: ["8000:8000"]
+    # Reachable from other compose services as "paylink" (e.g. TopUpNet callbacks).
+    networks:
+      default:
+        aliases:
+          - paylink
     depends_on:
       db:
+        condition: service_healthy
+      electroco:
+        condition: service_healthy
+      aquaco:
+        condition: service_healthy
+      topupnet:
         condition: service_healthy
 
 volumes:

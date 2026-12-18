@@ -88,4 +88,16 @@ def test_real_yaml_builds_every_registered_biller():
         assert isinstance(adapter, _REGISTRY[biller_code])
         assert adapter.base_url
     topupnet = get_adapter("TOPUPNET", config)
-    assert topupnet.callback_url == "http://localhost:8000/api/callbacks/topupnet"
+    expected_callback = f"{config['callback_base_url'].rstrip('/')}/api/callbacks/topupnet"
+    assert topupnet.callback_url == expected_callback
+
+
+def test_topupnet_callback_url_built_from_callback_base_url():
+    adapter = get_adapter(
+        "TOPUPNET",
+        {
+            "callback_base_url": "http://paylink:8000/",
+            "billers": {"TOPUPNET": {"base_url": "http://topupnet:9003"}},
+        },
+    )
+    assert adapter.callback_url == "http://paylink:8000/api/callbacks/topupnet"
