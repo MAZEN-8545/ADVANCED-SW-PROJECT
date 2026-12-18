@@ -144,7 +144,7 @@ def test_resolve_service_returns_customer_sets_amount(db_session):
         name="TopUpNet",
         category=BillerCategory.MOBILE,
     )
-    _service(
+    service = _service(
         db_session,
         biller,
         public_id="topupnet-mobile",
@@ -152,6 +152,7 @@ def test_resolve_service_returns_customer_sets_amount(db_session):
         identifier_field="phone_number",
         customer_sets_amount=True,
     )
+    _field(db_session, service, name="phone_number", label="Phone number")
 
     resolved = _resolve(
         db_session,
@@ -221,23 +222,24 @@ def test_resolve_service_requires_the_identifier_field(db_session):
 def test_resolve_service_requires_an_identifier_configured_as_optional(db_session):
     biller = _biller(db_session)
     service = _service(db_session, biller)
-    _field(db_session, service, name="meter_number", is_required=False)
+    field = _field(db_session, service, name="meter_number")
+    field.is_required = False
+    db_session.flush()
 
     with pytest.raises(CatalogError) as excinfo:
         _resolve(db_session)
 
-    _assert_error(excinfo, "MissingInputFieldError")
-    assert str(excinfo.value) == "meter_number is required"
+    _assert_error(excinfo, "InvalidServiceIdentifierFieldError")
 
 
-def test_resolve_service_accepts_the_identifier_without_a_configured_field(db_session):
+def test_resolve_service_rejects_the_identifier_without_a_configured_field(db_session):
     biller = _biller(db_session)
     _service(db_session, biller)
 
-    resolved = _resolve(db_session, meter_number=" 999 ")
+    with pytest.raises(CatalogError) as excinfo:
+        _resolve(db_session, meter_number=" 999 ")
 
-    assert resolved.customer_identifier == "999"
-    assert resolved.fields == {"meter_number": "999"}
+    _assert_error(excinfo, "InvalidServiceIdentifierFieldError")
 
 
 def test_resolve_service_rejects_unknown_fields(db_session):
@@ -318,13 +320,14 @@ def test_resolve_service_identifies_the_right_biller(db_session):
         category=BillerCategory.WATER,
     )
     _service(db_session, first, public_id="electroco-prepaid")
-    _service(
+    second_service = _service(
         db_session,
         second,
         public_id="aquaco-water",
         name="Water bill",
         identifier_field="account_number",
     )
+    _field(db_session, second_service, name="account_number", label="Account number")
 
     resolved = _resolve(db_session, public_id="aquaco-water", account_number="A-1")
 

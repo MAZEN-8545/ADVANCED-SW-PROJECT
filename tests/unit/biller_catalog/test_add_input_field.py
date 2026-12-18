@@ -93,7 +93,7 @@ def test_add_input_field_defaults_to_first_and_required(db_session):
 def test_add_input_field_can_be_optional(db_session):
     service = _create_service(db_session)
 
-    field = _add(db_session, service, is_required=False)
+    field = _add(db_session, service, name="phone_number", label="Phone number", is_required=False)
 
     assert field.is_required is False
     assert _stored(db_session, field.id).is_required is False

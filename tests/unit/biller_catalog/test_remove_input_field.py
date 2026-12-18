@@ -30,7 +30,7 @@ def _create_service(session, biller=None, **overrides) -> BillerService:
     values = {
         "public_id": "electroco-prepaid",
         "name": "Prepaid electricity",
-        "identifier_field": "meter_number",
+        "identifier_field": "account_number",
         "min_amount": Decimal("5.00"),
         "max_amount": Decimal("10000.00"),
     }

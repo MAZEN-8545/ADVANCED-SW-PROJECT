@@ -120,6 +120,7 @@ class ServiceResponse(BaseModel):
 
     public_id: str
     name: str
+    identifier_field: str
     min_amount: Decimal
     max_amount: Decimal
     customer_sets_amount: bool
