@@ -2,7 +2,7 @@
 
 **Status:** Proposed for implementation; team review pending · **Author:** Mazen · **Date:** 2026-12-17
 
-**Context:** Notifications owns outbound SMS, Push and Email delivery for payment events. The only boundary between Payment Processing and Notifications already exists: `PaymentService._notice()` stages a `NotificationOutbox` row in the same transaction as the payment transition, and `PaymentWorker.deliver_notifications()` later calls `NotificationPort.enqueue(session, PaymentNotice)` inside a savepoint. `PaymentNotice` carries only `id`, `reference`, `recipient`, `kind` and `reason`. The Notifications package is still a stub (`app/notifications/__init__.py`), so the decision now needed is what notifications may rely on, what they must derive themselves, and how delivery state is represented. Migration head is `0010_biller_callbacks`; the Notifications migration will be `0011` with `down_revision = "0010"`.
+**Context:** Notifications owns outbound SMS, Push and Email delivery for payment events. The only boundary between Payment Processing and Notifications already exists: `PaymentService._notice()` stages a `NotificationOutbox` row in the same transaction as the payment transition, and `PaymentWorker.deliver_notifications()` later calls `NotificationPort.enqueue(session, PaymentNotice)` inside a savepoint. `PaymentNotice` carries only `id`, `reference`, `recipient`, `kind` and `reason`. The Notifications package is still a stub (`app/notifications/__init__.py`), so the decision now needed is what notifications may rely on, what they must derive themselves, and how delivery state is represented. The Notifications migration is `0013_notifications` with `down_revision = "0012"` (following `0011_fraud_checks` and `0012_reconciliation`).
 
 **Existing contract this record builds on (not changed):**
 
@@ -73,5 +73,18 @@ Duplicate/redelivered notices with the same `notice.id` must not create duplicat
 | 6 | Amount/biller in future receipts | Payment Processing owner (Elsawy) + team | Deferred from v1. If required, `PaymentNotice` and `payment_notification_outbox` need extra fields (amount/total, biller/service name), which is a Payment Processing change. |
 | 7 | Push simulation acceptance | Team | Decision 5 uses account UUID as simulated push target (no device tokens). Confirm acceptable for demo/acceptance. |
 | 8 | Sprint 3 broker evolution | Team (ADR 002) | Out of scope now. Broker choice, versioning, ordering and dead-letter policy remain open per ADR 002. |
+
+## Implementation status and approval request (2026-12-18)
+
+The module, migration, tests, composition root and worker lifecycle integration are implemented on `feature/notifications`. These items remain subject to explicit team approval; the current behavior is implemented as described and has not received approval:
+
+- **Agent-assisted recipient:** implemented using `payment.payer_id`; confirm whether notifying the paying agent is acceptable or a customer identifier is required later.
+- **Notification history response structure:** implemented as one entry per notice, `{id, kind, channels: [{channel, status, attempts, last_attempt_at, last_error}]}`; Payment Processing owner must confirm exact field names and roll-up.
+- **Retry delays and configuration defaults:** implemented `max_retries: 3`, `retry_delays_minutes: [1, 5, 15]`, `worker_poll_seconds: 1` and `worker_batch_size: 20`; team must confirm defaults and test values.
+- **English template wording:** implemented completion, failure-with-reason and processing copy in `app/notifications/templates.py`; product/team must confirm wording and localization deferral.
+- **Email dispatch scope:** `EmailProvider`/`EmailObserver` interfaces exist, but Email is intentionally not composed or dispatched for payment events; it remains interface-only unless the team explicitly approves Email dispatch in this phase.
+- **Push simulation acceptance:** implemented with the account UUID as target and logging-only `SimulatedPushProvider`; team must confirm acceptance for demo/acceptance.
+
+Deferred items 6 (amount/biller in receipts, requiring a Payment Processing contract/outbox change) and 8 (Sprint 3 broker evolution per ADR 002) remain future work; nothing in this implementation changes them.
 
 See [`002-module-communication.md`](002-module-communication.md), [`003-data-ownership.md`](003-data-ownership.md), [`contracts.py`](../../app/payment_processing/contracts.py), [`retries.py`](../../app/payment_processing/retries.py), [`records.py`](../../app/payment_processing/records.py) and [`docs/requirements.md`](../requirements.md) (US-16, US-17, US-18, US-27, US-28, A15, A16).

@@ -43,13 +43,15 @@ def test_notification_rules_reject_invalid_configuration(tmp_path, max_retries, 
     with pytest.raises(ValueError):
         NotificationRules.load(path)
 
-#This controls how often the worker checks for notifications that need delivery 1 means check every second
+
+# How often the worker checks for notifications needing delivery; 1 means every second.
 def test_notification_rules_default_worker_poll_seconds_is_one():
     rules = NotificationRules.load()
 
     assert rules.worker_poll_seconds == 1
 
-#This controls how many notifications the worker processes in one batch.
+
+# This controls how many notifications the worker processes in one batch.
 def test_notification_rules_default_worker_batch_size_is_twenty():
     rules = NotificationRules.load()
 

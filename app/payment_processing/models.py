@@ -113,6 +113,7 @@ class RefundRequest(Base):
     approved_at: Mapped[datetime | None] = mapped_column(UTC_TIMESTAMP)
     refunded_amount: Mapped[Decimal | None] = mapped_column(MONEY)
 
+
 # - status tells us whether the payment succeeded, failed, or is in another state.
 # - reason can store the human-readable failure reason returned by the biller adapter
 class NotificationOutbox(Base):

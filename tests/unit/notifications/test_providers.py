@@ -124,6 +124,4 @@ def test_simulated_push_provider_delivers_through_push_observer(caplog):
         result = observer.deliver(request)
 
     assert result == DeliveryResult(delivered=True, error=None)
-    assert any(
-        str(account_id) in logged and message in logged for logged in _log_messages(caplog)
-    )
+    assert any(str(account_id) in logged and message in logged for logged in _log_messages(caplog))

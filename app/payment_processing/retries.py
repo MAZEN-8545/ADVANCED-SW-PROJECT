@@ -42,11 +42,12 @@ class RequeryPayment:
 
 
 # Think of it as a worker that repeatedly checks the database:
-#Are there any notification requests waiting to be delivered?
+# Are there any notification requests waiting to be delivered?
 
-""" so the idea of storing the details of the information in the database then send it 
+""" so the idea of storing the details of the information in the database then send it
 to the notification throw a worker to make sure the notification reach the customer
  if the app craches"""
+
 
 class PaymentWorker:
     def __init__(self, service: PaymentService):
