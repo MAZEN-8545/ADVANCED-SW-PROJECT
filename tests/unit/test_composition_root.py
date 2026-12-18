@@ -37,9 +37,7 @@ def test_create_default_app_builds_complete_payment_graph(monkeypatch):
         assert isinstance(ports.billers, BillerGateway)
         assert isinstance(ports.notifications, NotificationService)
         assert application.state.reconciliation_service is not None
-        paths = {
-            route.path for route in application.routes if isinstance(route, APIRoute)
-        }
+        paths = {route.path for route in application.routes if isinstance(route, APIRoute)}
         assert "/auth/token" in paths
         assert "/api/admin/fees" in paths
         assert "/api/admin/limits" in paths
