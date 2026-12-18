@@ -174,3 +174,59 @@ temporary expiry does not claim US-24 is complete.
   validation impose a per-entry representation boundary: amounts outside that precision or
   with more than two decimal places are rejected with `422`, which is a storage/validation
   limit rather than a wallet balance cap.
+
+## Verification scope and hard-case evidence
+
+Unit tests run on isolated in-memory SQLite with the injected fake auth port. They cover
+registration, agent creation, verification, blocking, top-ups, ledger/hold/capture/refund
+arithmetic, audit behavior, OpenAPI and HTTP error mapping. SQLite cannot exercise
+`SELECT ... FOR UPDATE`, caller-session recovery after a concurrent unique violation, or
+PostgreSQL `NUMERIC(14,2)` and named constraints, so those paths are covered by
+PostgreSQL integration tests that run only when `PAYLINK_TEST_DATABASE_URL` is set to a
+dedicated disposable database. Each test creates a unique schema and drops only that
+schema; these integration fixtures use `Base.metadata.create_all` for the isolated tables
+rather than applying Alembic migrations.
+
+Live verification was completed against a separate disposable `postgres:16-bookworm`
+container on `127.0.0.1:55432` (database/user `paylink_test`), not the dev compose service
+or its volume. `tests/integration/test_account_concurrency.py` (6 tests),
+`test_wallet_concurrency.py` (7), `test_fee_settlement.py` (3) and
+`test_biller_catalog.py` (7) passed (23 total); the full `tests/integration` suite also
+passed (52 tests). The Accounts & Wallet tests prove:
+
+- concurrent duplicate customer and agent registration translates the unique-phone
+  violation into the domain error while keeping the loser's caller-owned session usable;
+  counts and audit rows are exact and a replacement registration can commit;
+- concurrent block/unblock/verification transitions serialize through row locks with one
+  winner and one audit row per transition;
+- concurrent holds, captures, refunds and agent top-ups cannot overdraw a wallet, including
+  duplicate top-up idempotency replay and conflicting-payload conflict;
+- duplicate fee/commission settlement posts once and settlement/reversal conserve money.
+
+### Hard-case coverage and remaining gaps
+
+- **HC-4 (concurrent payments never overdraw):** Accounts & Wallet's owned contribution is
+  verified on PostgreSQL by `test_concurrent_holds_cannot_overspend` (simultaneous holds
+  against a balance that can fund only one), `test_concurrent_agent_top_ups_cannot_overdraw_the_agent`,
+  and the hold/capture/refund serialization tests. The end-to-end payment scenario belongs
+  to Payment Processing; its existing integration tests (`test_payment_processing.py`, not
+  modified here) also passed in the full PostgreSQL run, but this module does not claim
+  ownership of the payment lifecycle.
+- **HC-8 (add a biller without changing existing modules):** Catalog is data-driven; adding
+  a biller uses the existing biller/service/input-field writes, and adapter registration
+  lives in teammate-owned `app/biller_integration/factory.py` (`_REGISTRY`) plus
+  `config/billers.yaml`. Factory/config unit tests cover the registered billers, but a
+  fourth-biller end-to-end addition was not performed because factory/config are Biller
+  Integration-owned; that remains a teammate-owned verification gap.
+- **Unique constraint naming:** PostgreSQL enforces uniqueness for `accounts.phone_number`
+  and `wallets.account_id`, but migration `0003`/models define these two as unnamed
+  constraints (`unique=True`). Renaming them would require changing shared migration schema
+  and was left unchanged; integration tests do not depend on their names.
+- **Top-up idempotency scope (A9):** The unique constraint is
+  `(wallet_id, idempotency_key)` and is shared across card and agent-cash top-ups.
+  Requirements specify per-customer and per-endpoint idempotency; changing the scope would
+  be a product/schema change and was left unchanged. Replay/conflict tests therefore
+  exercise the existing wallet-level scope.
+- **Fraud Checks dependency:** blocked-account payment rejection, daily-limit enforcement
+  and velocity-triggered temporary blocks remain in the teammate-owned Fraud Checks stub,
+  as described above.
