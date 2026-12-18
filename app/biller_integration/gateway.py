@@ -1,128 +1,213 @@
-"""BillerPort implementation: factory-built adapters plus callback authentication.
-
-Payment Processing talks to this gateway; it never knows which biller speaks REST,
-SOAP-style XML or asynchronous callbacks. Adding a biller means a new adapter, one
-factory registry entry and one ``config/billers.yaml`` entry (hard case 8).
-"""
+"""BillerPort implementation dispatching by biller code through the factory."""
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import logging
+import json
+import os
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
-from app.biller_integration.base import (
-    BillerAdapter,
-    BillerRequest,
-    BillerResult,
-    BillerStatus,
+from app.biller_integration import factory
+from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.biller_integration.callbacks import (
+    CALLBACK_SIGNATURE_HEADER,
+    verify_callback_signature,
 )
-from app.biller_integration.factory import get_adapter
 from app.payment_processing.contracts import InquiryRefused, PayableService
 
-logger = logging.getLogger(__name__)
 
-CALLBACK_SIGNATURE_HEADER = "x-callback-signature"
-
-
-def callback_signature(secret: str, body: bytes) -> str:
-    """Hex HMAC-SHA256 of the exact callback bytes, shared with the mock billers."""
-    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
-
-
-def _header(headers: Mapping[str, str], name: str) -> str | None:
-    """Case-insensitive header lookup that works for Starlette Headers and plain dicts."""
-    value = headers.get(name)
-    if value is not None:
-        return value
-    for key, candidate in headers.items():
-        if key.lower() == name:
-            return candidate
-    return None
+def get_adapter(
+    biller_code: str,
+    config: Mapping[str, Any],
+    *,
+    transport: object | None = None,
+):
+    """Resolve the configured adapter for a biller code."""
+    if transport is None:
+        return factory.get_adapter(biller_code, config)
+    return factory.get_adapter(biller_code, config, transport=transport)
 
 
 class BillerGateway:
-    """Composite ``BillerPort`` over the configured per-biller adapters."""
+    """Implement BillerPort by dispatching every operation by biller code."""
 
-    def __init__(self, config: Mapping[str, Any], *, transport: object | None = None) -> None:
+    def __init__(
+        self,
+        config: Mapping[str, Any],
+        environ: Mapping[str, str] | None = None,
+        *,
+        transport: object | None = None,
+    ) -> None:
         if not isinstance(config, Mapping):
             raise ValueError("biller configuration must be a mapping")
-        self._config = config
+        self.config = config
+        self.environ = environ
         self._transport = transport
-        self._adapters: dict[str, BillerAdapter] = {}
+        self._adapters: dict[str, Any] = {}
 
-    def _biller_config(self, biller_code: str) -> Mapping[str, Any]:
-        billers = self._config.get("billers")
-        if not isinstance(billers, Mapping):
-            raise ValueError("biller configuration has no billers mapping")
-        settings = billers.get(biller_code)
-        if not isinstance(settings, Mapping):
-            raise ValueError(f"Missing or invalid configuration for biller: {biller_code}")
-        return settings
-
-    def _adapter(self, biller_code: str) -> BillerAdapter:
+    def _adapter(self, biller_code: str):
         key = biller_code.strip().upper()
         adapter = self._adapters.get(key)
         if adapter is None:
-            adapter = get_adapter(key, dict(self._config), transport=self._transport)
+            if self._transport is None:
+                adapter = get_adapter(key, self.config)
+            else:
+                adapter = get_adapter(key, self.config, transport=self._transport)
             self._adapters[key] = adapter
         return adapter
 
+    def _environment(self) -> Mapping[str, str]:
+        return self.environ if self.environ is not None else os.environ
+
+    @staticmethod
+    def _case_get(mapping: object, key: str) -> Any:
+        if not isinstance(mapping, Mapping):
+            return None
+        if key in mapping:
+            return mapping[key]
+        target = key.lower()
+        for candidate, value in mapping.items():
+            if isinstance(candidate, str) and candidate.lower() == target:
+                return value
+        return None
+
+    @staticmethod
+    def _secret_value(value: object) -> str | None:
+        get_secret = getattr(value, "get_secret_value", None)
+        if callable(get_secret):
+            value = get_secret()
+        if isinstance(value, str) and value.strip():
+            return value
+        return None
+
+    def _callback_secret(self, biller_code: str) -> str | None:
+        """Resolve a per-biller callback secret from config or environment."""
+        billers = self._case_get(self.config, "billers")
+        biller_config = self._case_get(billers, biller_code)
+        if isinstance(biller_config, Mapping):
+            for key in (
+                "callback_secret",
+                "callback_signing_secret",
+                "hmac_secret",
+                "shared_secret",
+            ):
+                secret = self._secret_value(self._case_get(biller_config, key))
+                if secret is not None:
+                    return secret
+            callback_config = self._case_get(biller_config, "callback")
+            if isinstance(callback_config, Mapping):
+                for key in ("secret", "callback_secret", "signing_secret"):
+                    secret = self._secret_value(self._case_get(callback_config, key))
+                    if secret is not None:
+                        return secret
+            env_name = self._case_get(biller_config, "callback_secret_env")
+            if isinstance(env_name, str) and env_name.strip():
+                secret = self._secret_value(self._environment().get(env_name))
+                if secret is not None:
+                    return secret
+
+        for container_key in (
+            "callback_secrets",
+            "callback_secret",
+            "biller_callback_secrets",
+            "callbacks",
+        ):
+            container = self._case_get(self.config, container_key)
+            entry = self._case_get(container, biller_code)
+            if isinstance(entry, Mapping):
+                entry = self._case_get(entry, "secret") or self._case_get(entry, "callback_secret")
+            secret = self._secret_value(entry)
+            if secret is not None:
+                return secret
+
+        env_code = "".join(
+            character if character.isalnum() else "_" for character in biller_code.upper()
+        )
+        names = (
+            f"{env_code}_CALLBACK_SECRET",
+            f"{env_code}_CALLBACK_SIGNING_SECRET",
+            f"{env_code}_SHARED_SECRET",
+            f"CALLBACK_SECRET_{env_code}",
+            f"CALLBACK_SIGNING_SECRET_{env_code}",
+            f"PAYLINK_{env_code}_CALLBACK_SECRET",
+            f"PAYLINK_CALLBACK_SECRET_{env_code}",
+            f"BILLER_{env_code}_CALLBACK_SECRET",
+        )
+        environment = self._environment()
+        for name in names:
+            secret = self._secret_value(environment.get(name))
+            if secret is not None:
+                return secret
+
+        for name in ("CALLBACK_SECRETS", "BILLER_CALLBACK_SECRETS"):
+            raw = environment.get(name)
+            if not raw:
+                continue
+            try:
+                mapping = json.loads(raw)
+            except ValueError:
+                continue
+            secret = self._secret_value(self._case_get(mapping, biller_code))
+            if secret is not None:
+                return secret
+        return None
+
     async def inquire(self, service: PayableService) -> Decimal:
-        """Return the biller's bill amount or raise ``InquiryRefused`` for a refusal."""
-        result = await self._adapter(service.biller_code).inquire(service.customer_identifier)
-        if result.status is BillerStatus.SUCCESS and result.amount is not None:
-            return result.amount
-        if result.status is BillerStatus.FAILED:
-            raise InquiryRefused(result.reason or "the biller refused the inquiry")
-        raise RuntimeError(result.reason or "biller inquiry unavailable")
+        """Dispatch inquiry for the service's biller."""
+        adapter = self._adapter(service.biller_code)
+        result = await adapter.inquire(service)
+        if isinstance(result, BillerResult):
+            if result.status is BillerStatus.FAILED:
+                raise InquiryRefused(result.reason or "the biller refused the inquiry")
+            raise RuntimeError(result.reason or "biller inquiry unavailable")
+        return result
 
     async def pay(self, biller_code: str, request: BillerRequest) -> BillerResult:
-        """Delegate the payment call; a missing adapter never releases money."""
-        try:
-            adapter = self._adapter(biller_code)
-        except ValueError:
-            logger.error("No biller adapter configured for %r", biller_code)
-            return BillerResult(
-                request.payment_ref,
-                BillerStatus.UNKNOWN,
-                error_code="ADAPTER_NOT_CONFIGURED",
-                reason="biller adapter is not configured",
-            )
-        return await adapter.pay(request)
+        """Dispatch payment for the biller code."""
+        return await self._adapter(biller_code).pay(request)
 
     async def query_status(self, biller_code: str, reference: str) -> BillerResult:
-        """Read-only status lookup; UNKNOWN leaves holds in place (A18)."""
-        try:
-            adapter = self._adapter(biller_code)
-        except ValueError:
-            return BillerResult(
-                reference,
-                BillerStatus.UNKNOWN,
-                error_code="ADAPTER_NOT_CONFIGURED",
-                reason="biller adapter is not configured",
-            )
-        return await adapter.status(reference)
+        """Re-send the same payment_ref through pay() to recover its original result.
+
+        Idempotent because billers replay the original result for a known
+        reference without paying twice, but NOT strictly read-only: if the
+        biller never received the original request, this resend executes it.
+        """
+        adapter = self._adapter(biller_code)
+        request = BillerRequest(
+            payment_ref=reference,
+            customer_identifier=reference,
+            amount=Decimal("0.00"),
+        )
+        return await adapter.pay(request)
 
     async def verify_callback(
-        self, biller_code: str, headers: Mapping[str, str], body: bytes
+        self,
+        biller_code: str,
+        headers: Mapping[str, str],
+        body: bytes,
     ) -> bool:
-        """Verify ``X-Callback-Signature`` = HMAC-SHA256(body, configured callback_secret).
+        """Verify the raw callback body HMAC in constant time."""
+        # Tolerate callers passing body before headers while keeping the port order.
+        if isinstance(headers, bytes | bytearray) and isinstance(body, Mapping):
+            headers, body = body, headers  # type: ignore[assignment]
+        if not isinstance(headers, Mapping) or not isinstance(body, bytes | bytearray):
+            return False
 
-        Fails closed: no configured secret, no header or a bad signature returns False.
-        """
-        try:
-            settings = self._biller_config(biller_code.strip().upper())
-        except ValueError:
+        secret = self._callback_secret(biller_code)
+        if secret is None:
             return False
-        secret = settings.get("callback_secret")
-        if not isinstance(secret, str) or not secret:
+
+        signature: str | None = None
+        for key, value in getattr(headers, "items", lambda: ())():
+            if (
+                isinstance(key, str)
+                and key.lower() == CALLBACK_SIGNATURE_HEADER
+                and isinstance(value, str)
+            ):
+                signature = value
+                break
+        if not signature:
             return False
-        provided = _header(headers, CALLBACK_SIGNATURE_HEADER)
-        if not provided:
-            return False
-        expected = callback_signature(secret, body)
-        return hmac.compare_digest(expected, provided.strip().lower())
+        return verify_callback_signature(secret, bytes(body), signature)

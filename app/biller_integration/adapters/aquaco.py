@@ -1,22 +1,23 @@
+from __future__ import annotations
+
 import logging
 import xml.etree.ElementTree as ET
 from decimal import Decimal, InvalidOperation
-from uuid import uuid4
+from typing import TYPE_CHECKING
 
 import httpx
 
 from app.biller_integration.base import (
     BillerAdapter,
-    BillerInquiry,
     BillerRequest,
     BillerResult,
     BillerStatus,
 )
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from app.payment_processing.contracts import PayableService
 
-# Inquiry codes the customer can act on (422); everything else stays UNKNOWN (502/504).
-INQUIRY_REFUSALS = frozenset({"WATER_METER_UNKNOWN", "WATER_ACCOUNT_BLOCKED"})
+logger = logging.getLogger(__name__)
 
 REASONS = {
     "WATER_METER_UNKNOWN": "The water meter number does not exist.",
@@ -40,6 +41,26 @@ class AquaCoAdapter(BillerAdapter):
         self.base_url = base_url.rstrip("/")
         self.transport = transport
 
+    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Inquire the AquaCo bill amount with an XML POST."""
+        root = ET.Element("InquiryRequest")
+        ET.SubElement(root, "PayLinkReference").text = service.service_id
+        ET.SubElement(root, "WaterMeterNo").text = service.customer_identifier
+
+        payload = ET.tostring(root, encoding="utf-8")
+
+        async with httpx.AsyncClient(
+            timeout=None,
+            transport=self.transport,
+        ) as client:
+            response = await client.post(
+                f"{self.base_url}/soap/inquiry",
+                content=payload,
+                headers={"Content-Type": "text/xml"},
+            )
+
+        return self._translate_inquiry(service.service_id, response.content)
+
     async def _pay(self, request: BillerRequest) -> BillerResult:
         """Send an XML payment request to AquaCo."""
         root = ET.Element("PaymentRequest")
@@ -61,53 +82,53 @@ class AquaCoAdapter(BillerAdapter):
 
         return self._translate_response(request.payment_ref, response.content)
 
-    async def inquire(self, customer_identifier: str) -> BillerInquiry:
-        """Read the current bill amount for a water meter (SOAP-style XML inquiry)."""
-        root = ET.Element("InquiryRequest")
-        ET.SubElement(root, "PayLinkReference").text = str(uuid4())
-        ET.SubElement(root, "WaterMeterNo").text = customer_identifier
-        payload = ET.tostring(root, encoding="utf-8")
-
-        async with httpx.AsyncClient(
-            timeout=None,
-            transport=self.transport,
-        ) as client:
-            response = await client.post(
-                f"{self.base_url}/soap/inquiry",
-                content=payload,
-                headers={"Content-Type": "text/xml"},
-            )
-
-        return self._translate_inquiry(response.content)
-
     @staticmethod
-    def _translate_inquiry(content: bytes) -> BillerInquiry:
-        """Translate an XML InquiryResponse; definitive refusals become FAILED."""
+    def _translate_inquiry(
+        payment_ref: str,
+        content: bytes,
+    ) -> Decimal | BillerResult:
+        """Translate an AquaCo inquiry response into a Decimal or result."""
         try:
             root = ET.fromstring(content)
         except ET.ParseError:
-            logger.warning("Invalid AquaCo inquiry XML")
-            return BillerInquiry(BillerStatus.UNKNOWN, reason="Invalid AquaCo XML response.")
+            logger.warning("Invalid AquaCo XML inquiry: payment_ref=%s", payment_ref)
+            return BillerResult(
+                payment_ref=payment_ref,
+                status=BillerStatus.UNKNOWN,
+                reason="Invalid AquaCo XML response.",
+            )
 
         result = root.findtext(".//Result")
+        if result == "FOUND":
+            raw_amount = root.findtext(".//BillAmount")
+            if raw_amount:
+                try:
+                    amount = Decimal(raw_amount)
+                except InvalidOperation:
+                    amount = None
+                if amount is not None and amount.is_finite():
+                    return amount
+            return BillerResult(
+                payment_ref=payment_ref,
+                status=BillerStatus.UNKNOWN,
+                reason="Invalid AquaCo inquiry amount.",
+            )
+
         error_code = root.findtext(".//ErrorCode")
         message = root.findtext(".//Message")
-
-        if result == "FOUND":
-            try:
-                amount = Decimal(root.findtext(".//BillAmount") or "")
-            except InvalidOperation:
-                return BillerInquiry(BillerStatus.UNKNOWN, reason="invalid bill amount")
-            if amount <= 0:
-                return BillerInquiry(BillerStatus.UNKNOWN, reason="invalid bill amount")
-            return BillerInquiry(BillerStatus.SUCCESS, amount=amount)
-
         if error_code:
-            status = BillerStatus.FAILED if error_code in INQUIRY_REFUSALS else BillerStatus.UNKNOWN
-            reason = REASONS.get(error_code) or message or "AquaCo refused the inquiry."
-            return BillerInquiry(status, error_code=error_code, reason=reason)
+            return BillerResult(
+                payment_ref=payment_ref,
+                status=BillerStatus.FAILED,
+                error_code=error_code,
+                reason=REASONS.get(error_code) or message or "Inquiry failed.",
+            )
 
-        return BillerInquiry(BillerStatus.UNKNOWN, reason="Unrecognized AquaCo inquiry response.")
+        return BillerResult(
+            payment_ref=payment_ref,
+            status=BillerStatus.UNKNOWN,
+            reason="Unrecognized AquaCo response.",
+        )
 
     @staticmethod
     def _translate_response(

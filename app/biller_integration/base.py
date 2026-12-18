@@ -1,9 +1,15 @@
+from __future__ import annotations
+
 import asyncio
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.payment_processing.contracts import PayableService
 
 
 class BillerStatus(StrEnum):
@@ -13,6 +19,7 @@ class BillerStatus(StrEnum):
     FAILED = "FAILED"
     PENDING = "PENDING"
     UNKNOWN = "UNKNOWN"
+    UNSUPPORTED = "UNSUPPORTED"
 
 
 @dataclass(frozen=True)
@@ -32,20 +39,6 @@ class BillerResult:
     payment_ref: str
     status: BillerStatus
     biller_ref: str | None = None
-    error_code: str | None = None
-    reason: str | None = None
-
-
-@dataclass(frozen=True)
-class BillerInquiry:
-    """Result of a read-only bill inquiry.
-
-    ``SUCCESS`` carries the bill amount, ``FAILED`` is a definitive refusal the
-    customer can act on, and ``UNKNOWN`` means the biller could not answer.
-    """
-
-    status: BillerStatus
-    amount: Decimal | None = None
     error_code: str | None = None
     reason: str | None = None
 
@@ -85,29 +78,28 @@ class BillerAdapter(ABC):
             return _unknown_result(request.payment_ref, "invalid adapter result")
         return result
 
-    async def inquire(self, customer_identifier: str) -> BillerInquiry:
-        """Return the current bill amount for a customer identifier.
+    async def inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Inquire a bill amount; timeouts and adapter errors become UNKNOWN."""
+        try:
+            result = await asyncio.wait_for(self._inquire(service), timeout=self.timeout_s)
+        except TimeoutError:
+            logging.exception("Biller timeout: service_id=%s", service.service_id)
+            return _unknown_result(service.service_id, "biller timeout")
+        except Exception:
+            logging.exception("Unexpected adapter error: service_id=%s", service.service_id)
+            return _unknown_result(service.service_id, "unexpected adapter error")
 
-        The default is UNKNOWN: a biller without an inquiry contract must never
-        invent an amount. Adapters that support inquiry override this method.
-        """
-        return BillerInquiry(
-            status=BillerStatus.UNKNOWN,
-            error_code="NOT_SUPPORTED",
-            reason="biller does not expose bill inquiry",
-        )
+        if isinstance(result, Decimal | BillerResult):
+            return result
+        logging.error("Invalid adapter inquiry result: service_id=%s", service.service_id)
+        return _unknown_result(service.service_id, "invalid adapter result")
 
-    async def status(self, payment_ref: str) -> BillerResult:
-        """Read-only payment status by PayLink reference; UNKNOWN is the safe default.
-
-        ``UNKNOWN`` never authorizes releasing a hold, so a biller without a status
-        contract keeps money held until its callback or settlement resolves it (A18).
-        """
+    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+        """Default inquiry: explicitly unsupported, never raising."""
         return BillerResult(
-            payment_ref=payment_ref,
-            status=BillerStatus.UNKNOWN,
-            error_code="NOT_SUPPORTED",
-            reason="biller does not expose payment status",
+            payment_ref=service.service_id,
+            status=BillerStatus.UNSUPPORTED,
+            reason="inquiry is unsupported by this biller",
         )
 
     @abstractmethod

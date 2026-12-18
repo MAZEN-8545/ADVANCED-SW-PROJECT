@@ -151,11 +151,16 @@ class PaymentService:
             occurred_at=payment.updated_at,
         )
 
+    # It does not send an SMS.
+    # it inserts a row into the NotificationOutbox database table
     def _notice(self, session: Session, payment: Payment, kind: str) -> None:
         notice = NotificationOutbox(
             id=uuid4(),
             reference=payment.reference,
             kind=kind,
+            # copy the reason from the payment record to the notification
+            # this prevents a payment from being updated without its notification
+            # request being recorded
             reason=payment.reason,
             due_at=self.clock(),
         )

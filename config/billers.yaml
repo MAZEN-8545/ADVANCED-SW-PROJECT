@@ -1,19 +1,19 @@
+callback_base_url: "http://paylink:8000"
 
 billers:
   ELECTROCO:
-    base_url: "http://localhost:9001"
+    base_url: "http://electroco:9001"
     timeout_s: 10.0
     api_version: "v2"
     signature: "FAKE_SIGNATURE_FOR_TESTS"
 
   AQUACO:
-    base_url: "http://localhost:9002"
+    base_url: "http://aquaco:9002"
     timeout_s: 10.0
 
   TOPUPNET:
-    base_url: "http://localhost:9003"
+    base_url: "http://topupnet:9003"
     timeout_s: 10.0
-    callback_url: "http://localhost:8000/api/callbacks/topupnet"
     # HMAC-SHA256 key for X-Callback-Signature; the TopUpNet mock signs with the same
     # dev value (override both with PAYLINK_BILLER_TOPUPNET_CALLBACK_SECRET /
     # TOPUPNET_CALLBACK_SECRET in a real deployment).

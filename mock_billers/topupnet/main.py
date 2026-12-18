@@ -16,7 +16,6 @@ from fastapi.responses import JSONResponse
 logger = logging.getLogger(__name__)
 CallbackSender = Callable[[str, dict], Awaitable[None]]
 
-# Shared test key; PayLink's config/billers.yaml carries the same default.
 DEFAULT_CALLBACK_SECRET = "dev-topupnet-callback-secret"
 
 
@@ -25,24 +24,23 @@ def callback_secret() -> str:
     return os.environ.get("TOPUPNET_CALLBACK_SECRET", DEFAULT_CALLBACK_SECRET)
 
 
-def callback_signature(body: bytes) -> str:
-    """X-Callback-Signature: hex HMAC-SHA256 of the exact callback body bytes."""
-    secret = callback_secret().encode("utf-8")
-    return hmac.new(secret, body, hashlib.sha256).hexdigest()
-
-
-async def send_callback(url: str, body: dict) -> None:
-    """POST a signed callback payload to PayLink.
-
-    PayLink verifies the signature over the exact bytes; it never trusts an unsigned call.
-    """
-    raw = json.dumps(body).encode("utf-8")
-    headers = {
-        "Content-Type": "application/json",
-        "X-Callback-Signature": callback_signature(raw),
-    }
+async def send_callback(
+    url: str,
+    body: dict,
+    secret: str | None = None,
+) -> None:
+    """POST a callback payload to PayLink with a raw-body HMAC signature."""
+    content = json.dumps(body, separators=(",", ":")).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    signing_secret = secret or callback_secret()
+    if signing_secret:
+        headers["X-Callback-Signature"] = hmac.new(
+            signing_secret.encode("utf-8"),
+            content,
+            hashlib.sha256,
+        ).hexdigest()
     async with httpx.AsyncClient(timeout=10.0) as client:
-        response = await client.post(url, content=raw, headers=headers)
+        response = await client.post(url, content=content, headers=headers)
         response.raise_for_status()
 
 
@@ -50,10 +48,19 @@ def create_app(
     callback_delay: float = 5.0,
     slow_delay: float = 12.0,
     callback_sender: CallbackSender | None = None,
+    callback_secret: str | None = None,
+    secret: str | None = None,
 ) -> FastAPI:
     """Create an isolated TopUpNet mock application."""
     app = FastAPI()
-    sender = callback_sender or send_callback
+    resolved_secret = callback_secret if callback_secret is not None else secret
+    if callback_sender is not None:
+        sender = callback_sender
+    else:
+
+        async def sender(url: str, body: dict) -> None:
+            await send_callback(url, body, resolved_secret)
+
     state = {
         "recharges": {},
         "next_ref": 8001,
@@ -95,6 +102,9 @@ def create_app(
 
         if not isinstance(reference, str) or not reference:
             return error(reference, 400, "INVALID_REQUEST", "Invalid reference.")
+        # Return the original acceptance for duplicate references; schedule no second callback.
+        if reference in state["recharges"]:
+            return JSONResponse(state["recharges"][reference])
         if not isinstance(phone, str) or not re.fullmatch(r"01\d{9}", phone):
             return error(reference, 400, "INVALID_PHONE", "The supplied phone number is invalid.")
         if not isinstance(amount, str) or not re.fullmatch(r"\d+\.\d{2}", amount):
@@ -115,9 +125,6 @@ def create_app(
         if not isinstance(callback_url, str) or not callback_url:
             return error(reference, 400, "INVALID_REQUEST", "Invalid callback URL.")
 
-        # Return the original acceptance for duplicate references; schedule no second callback.
-        if reference in state["recharges"]:
-            return JSONResponse(state["recharges"][reference])
         # Refusals are not recorded as accepted recharges.
         if state["mode"] == "refuse":
             return error(

@@ -34,7 +34,6 @@ from app.biller_catalog.service import CatalogService
 from app.biller_integration import factory
 from app.biller_integration.base import (
     BillerAdapter,
-    BillerInquiry,
     BillerRequest,
     BillerResult,
     BillerStatus,
@@ -86,9 +85,9 @@ class DemoCoAdapter(BillerAdapter):
         self.payments: list[BillerRequest] = []
         DemoCoAdapter.instances.append(self)
 
-    async def inquire(self, customer_identifier: str) -> BillerInquiry:
-        self.inquiries.append(customer_identifier)
-        return BillerInquiry(BillerStatus.SUCCESS, amount=Decimal("100.00"))
+    async def _inquire(self, service: PayableService) -> Decimal:
+        self.inquiries.append(service.customer_identifier)
+        return Decimal("100.00")
 
     async def _pay(self, request: BillerRequest) -> BillerResult:
         self.payments.append(request)
@@ -147,7 +146,7 @@ def test_hc8_factory_and_gateway_build_new_biller_from_registry_and_yaml_only(
     assert isinstance(adapter, DemoCoAdapter)
     assert adapter.base_url == "http://democo.test"
     assert adapter.timeout_s == 4.0
-    assert adapter.callback_url is None
+    assert adapter.callback_url == "http://paylink:8000/api/callbacks/democo"
     assert len(DemoCoAdapter.instances) == 1
 
     # No production module outside registration/config knows the new biller or branches
@@ -174,7 +173,8 @@ async def test_hc8_gateway_exposes_all_biller_port_operations_for_new_biller(mon
         "100.00"
     )
     status = await gateway.query_status("DEMOCO", "PAY-1")
-    assert status.status is BillerStatus.UNKNOWN
+    assert status.status is BillerStatus.SUCCESS
+    assert status.biller_ref == "DEMO-REF-1"
 
     body = b'{"paylink_reference":"x","status":"SUCCESS"}'
     signature = hmac.new(b"democo-callback-secret", body, hashlib.sha256).hexdigest()

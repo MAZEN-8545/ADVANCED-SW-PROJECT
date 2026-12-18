@@ -36,11 +36,7 @@ from app.shared.config import get_settings
 
 
 class NullNotificationAdapter:
-    """Interim NotificationPort until the Notifications branch is merged.
-
-    Payment Processing still owns its durable outbox; this adapter only prevents
-    the payment path from failing while delivery is not configured.
-    """
+    """Explicit no-op NotificationPort for isolated tests that do not run delivery."""
 
     def enqueue(self, session: Session, notice: PaymentNotice) -> None:
         return None
