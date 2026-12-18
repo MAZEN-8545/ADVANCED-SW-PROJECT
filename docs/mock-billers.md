@@ -1,13 +1,12 @@
 # Mock Biller Contracts
 
-> **Implementation note (2026-12-18):** The mock servers currently implement the
-> inquiry/payment endpoints, normal/slow/refuse/silent modes and the common reset
-> control. The nightly settlement CSV endpoints (`GET /settlements/latest`) and the
-> `settlement_mismatch` control mode described below remain contract decisions for a
-> later mock change and are not present in `mock_billers/`. Reconciliation accepts a
-> settlement CSV through its upload API, so tests can exercise US-31/US-36 without
-> those mock endpoints. ElectroCo additionally exposes the additive load-test control
-> endpoints documented in section 2.8.
+> **Implementation note (2026-12-18):** The ElectroCo, AquaCo and TopUpNet mock
+> servers implement their inquiry/payment endpoints, normal/slow/refuse/silent modes,
+> the `settlement_mismatch` control mode, the common reset control and the nightly
+> `GET /settlements/latest` CSV endpoint. NetCo batch billing (US-37) remains an
+> optional documented contract and is not implemented in `mock_billers/`. ElectroCo
+> additionally exposes the additive load-test control endpoints documented in
+> section 2.8.
 
 ## 1. Purpose and Conventions
 
@@ -271,8 +270,10 @@ Example error response:
 
 `GET /settlements/latest`
 
-The file uses the common settlement format defined in section 1.2. This endpoint is
-not implemented in the current mock server (see the implementation note at the top).
+The file uses the common settlement format defined in section 1.2. It lists each
+recorded payment once; attempts with no payment time are `FAILED` with an empty
+`paid_at`. An active `settlement_mismatch` mode overrides only the exported status
+for its reference until the mode is replaced or reset.
 
 ### 2.8 Load-test control endpoints
 
@@ -663,7 +664,9 @@ Example batch validation error:
 
 `GET /settlements/latest`
 
-The file uses the common settlement format defined in section 1.2.
+The file uses the common settlement format defined in section 1.2. NetCo batch
+billing is an optional contract (US-37) and has no mock server implementation in
+`mock_billers/`.
 
 ---
 

@@ -1,3 +1,6 @@
+import csv
+import io
+
 import httpx
 import pytest
 import pytest_asyncio
@@ -5,6 +8,14 @@ import pytest_asyncio
 from mock_billers.electroco import main
 
 SIGNATURE = "FAKE_SIGNATURE_FOR_TESTS"
+HEADER = "biller_reference,paylink_reference,amount,status,paid_at"
+
+
+def settlement_rows(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.text.splitlines()[0] == HEADER
+    return list(csv.DictReader(io.StringIO(response.text)))
 
 
 @pytest_asyncio.fixture
@@ -262,6 +273,7 @@ async def test_control_reset_state_restores_defaults_and_clears_payments(client)
 
     reset = await client.post("/control/reset_state")
     assert reset.json() == {"status": "RESET"}
+    assert settlement_rows(await client.get("/settlements/latest")) == []
 
     unknown = await client.get("/v1/inquiries/40000000")
     assert unknown.status_code == 404
@@ -276,3 +288,103 @@ async def test_control_reset_state_restores_defaults_and_clears_payments(client)
     )
     assert replay.status_code == 200
     assert replay.json()["biller_reference"] == "ECO-5001"
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_each_recorded_success_once(client):
+    payload = v2_payload("PAY-E-V2-SETTLE-1")
+    first = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    second = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    assert first.status_code == second.status_code == 200
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": first.json()["biller_reference"],
+            "paylink_reference": "PAY-E-V2-SETTLE-1",
+            "amount": "350.00",
+            "status": "SUCCESS",
+            "paid_at": first.json()["paid_at"],
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settlement_csv_lists_failed_payment_with_empty_biller_fields(client):
+    response = await client.post(
+        "/v1/payments",
+        json={
+            "paylink_reference": "PAY-E-V1-SETTLE-FAIL",
+            "meter_number": "99999999",
+            "amount": "350.00",
+        },
+    )
+    assert response.status_code == 404
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": "",
+            "paylink_reference": "PAY-E-V1-SETTLE-FAIL",
+            "amount": "350.00",
+            "status": "FAILED",
+            "paid_at": "",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_settlement_mismatch_changes_csv_only_until_reset(client):
+    payload = v2_payload("PAY-E-V2-MISMATCH")
+    first = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    assert first.status_code == 200
+
+    configured = await client.post(
+        "/control/mode",
+        json={
+            "mode": "settlement_mismatch",
+            "value": {"paylink_reference": "PAY-E-V2-MISMATCH", "status": "FAILED"},
+        },
+    )
+    assert configured.status_code == 200
+    assert configured.json()["mode"] == "settlement_mismatch"
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows == [
+        {
+            "biller_reference": first.json()["biller_reference"],
+            "paylink_reference": "PAY-E-V2-MISMATCH",
+            "amount": "350.00",
+            "status": "FAILED",
+            "paid_at": first.json()["paid_at"],
+        }
+    ]
+
+    replay = await client.post("/v2/payments", json=payload, headers=v2_headers())
+    assert replay.status_code == 200
+    assert replay.json()["status"] == "SUCCESS"
+
+    assert (await client.post("/control/reset")).json() == {"status": "RESET"}
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert rows[0]["status"] == "SUCCESS"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "PL-E-1",
+        {},
+        {"paylink_reference": "", "status": "SUCCESS"},
+        {"paylink_reference": "PL-E-1", "status": "PENDING"},
+        {"paylink_reference": "PL-E-1", "status": "success"},
+    ],
+)
+async def test_settlement_mismatch_rejects_invalid_value(client, value):
+    response = await client.post(
+        "/control/mode",
+        json={"mode": "settlement_mismatch", "value": value},
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_CONTROL_MODE"
