@@ -9,6 +9,7 @@ import pytest
 
 from app import main as app_main
 from app.main import create_app
+from app.notifications.composition import NotificationRuntime
 
 
 class BlockingWorker:
@@ -146,3 +147,100 @@ async def test_payment_and_notification_workers_run_together_without_interferenc
     assert notification_worker.cancelled.is_set()
     assert payment_worker.finished.is_set()
     assert notification_worker.finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_create_app_starts_payment_and_runtime_notification_workers(monkeypatch):
+    payment_worker = BlockingWorker()
+    notification_worker = BlockingWorker()
+    runtime = NotificationRuntime(
+        rules=object(),
+        service=object(),
+        worker=notification_worker,
+    )
+
+    def build_payment_worker(_service):
+        return payment_worker
+
+    monkeypatch.setattr(app_main, "PaymentWorker", build_payment_worker)
+    application = create_app(
+        payment_service=object(),
+        notification_runtime=runtime,
+    )
+
+    async with application.router.lifespan_context(application):
+        await asyncio.wait_for(payment_worker.started.wait(), timeout=1)
+        await asyncio.wait_for(notification_worker.started.wait(), timeout=1)
+        assert payment_worker.run_calls == 1
+        assert notification_worker.run_calls == 1
+        assert payment_worker.task is not notification_worker.task
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_and_awaits_payment_and_runtime_notification_workers(monkeypatch):
+    payment_worker = BlockingWorker(hold_cancellation=True)
+    notification_worker = BlockingWorker(hold_cancellation=True)
+    runtime = NotificationRuntime(
+        rules=object(),
+        service=object(),
+        worker=notification_worker,
+    )
+
+    def build_payment_worker(_service):
+        return payment_worker
+
+    monkeypatch.setattr(app_main, "PaymentWorker", build_payment_worker)
+    application = create_app(
+        payment_service=object(),
+        notification_runtime=runtime,
+    )
+
+    async def release_after_cancellation() -> None:
+        await payment_worker.cancelled.wait()
+        await notification_worker.cancelled.wait()
+        await asyncio.sleep(0)
+        payment_worker.release_cleanup.set()
+        notification_worker.release_cleanup.set()
+
+    releaser = asyncio.create_task(release_after_cancellation())
+    try:
+        async with application.router.lifespan_context(application):
+            await asyncio.wait_for(payment_worker.started.wait(), timeout=1)
+            await asyncio.wait_for(notification_worker.started.wait(), timeout=1)
+
+        assert payment_worker.finished.is_set()
+        assert notification_worker.finished.is_set()
+    finally:
+        releaser.cancel()
+        with suppress(asyncio.CancelledError):
+            await releaser
+
+
+@pytest.mark.asyncio
+async def test_create_app_uses_runtime_worker_without_building_duplicate(monkeypatch):
+    payment_worker = BlockingWorker()
+    runtime_worker = BlockingWorker()
+    runtime = NotificationRuntime(
+        rules=object(),
+        service=object(),
+        worker=runtime_worker,
+    )
+
+    def build_payment_worker(_service):
+        return payment_worker
+
+    def reject_duplicate_notification_worker(*_args, **_kwargs):
+        pytest.fail("create_app must not construct another NotificationWorker")
+
+    monkeypatch.setattr(app_main, "PaymentWorker", build_payment_worker)
+    monkeypatch.setattr(app_main, "NotificationWorker", reject_duplicate_notification_worker)
+    application = create_app(
+        payment_service=object(),
+        notification_runtime=runtime,
+    )
+
+    async with application.router.lifespan_context(application):
+        await asyncio.wait_for(payment_worker.started.wait(), timeout=1)
+        await asyncio.wait_for(runtime_worker.started.wait(), timeout=1)
+        assert runtime.worker is runtime_worker
+        assert runtime_worker.run_calls == 1

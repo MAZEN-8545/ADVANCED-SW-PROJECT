@@ -97,14 +97,19 @@ def create_app(
     auth: AuthPort | None = None,
     notification_worker: NotificationWorker | None = None,
     reconciliation_service: ReconciliationService | None = None,
+    notification_runtime: NotificationRuntime | None = None,
 ) -> FastAPI:
+    resolved_notification_worker = notification_worker
+    if resolved_notification_worker is None and notification_runtime is not None:
+        resolved_notification_worker = notification_runtime.worker
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         tasks = []
         if payment_service is not None:
             tasks.append(asyncio.create_task(PaymentWorker(payment_service).run()))
-        if notification_worker is not None:
-            tasks.append(asyncio.create_task(notification_worker.run()))
+        if resolved_notification_worker is not None:
+            tasks.append(asyncio.create_task(resolved_notification_worker.run()))
         try:
             yield
         finally:
