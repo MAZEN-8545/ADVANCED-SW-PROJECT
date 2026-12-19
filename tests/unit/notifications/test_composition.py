@@ -13,12 +13,17 @@ from sqlalchemy.orm import sessionmaker
 
 from app.notifications.config import NotificationRules
 from app.notifications.observers import (
+    EmailObserver,
     NotificationChannel,
     PushObserver,
     Recipient,
     SmsObserver,
 )
-from app.notifications.providers import SimulatedPushProvider, SimulatedSmsProvider
+from app.notifications.providers import (
+    SimulatedEmailProvider,
+    SimulatedPushProvider,
+    SimulatedSmsProvider,
+)
 from app.notifications.service import NotificationService
 from app.notifications.templates import EnglishTemplateRenderer
 from app.notifications.worker import NotificationWorker
@@ -66,25 +71,19 @@ def test_build_notification_runtime_wires_english_renderer_and_simulated_channel
     service = runtime.service
 
     assert isinstance(service._renderer, EnglishTemplateRenderer)
-    assert [type(observer) for observer in service._observers] == [SmsObserver, PushObserver]
+    assert [type(observer) for observer in service._observers] == [
+        SmsObserver,
+        PushObserver,
+        EmailObserver,
+    ]
     assert [observer.channel for observer in service._observers] == [
         NotificationChannel.SMS,
         NotificationChannel.PUSH,
+        NotificationChannel.EMAIL,
     ]
     assert isinstance(service._observers[0]._provider, SimulatedSmsProvider)
     assert isinstance(service._observers[1]._provider, SimulatedPushProvider)
-
-
-def test_build_notification_runtime_does_not_add_email_observer():
-    runtime = _build_runtime(_sessions(), FakeRecipientDirectory())
-
-    assert NotificationChannel.EMAIL not in {
-        observer.channel for observer in runtime.service._observers
-    }
-    assert {observer.channel for observer in runtime.service._observers} == {
-        NotificationChannel.SMS,
-        NotificationChannel.PUSH,
-    }
+    assert isinstance(service._observers[2]._provider, SimulatedEmailProvider)
 
 
 def test_build_notification_runtime_passes_exact_sessions_service_and_rules_to_worker():

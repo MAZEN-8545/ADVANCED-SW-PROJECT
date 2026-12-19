@@ -130,10 +130,11 @@ async def test_payment_worker_hands_outbox_notice_to_real_notifications_and_disp
         rows = session.scalars(
             select(Notification).where(Notification.reference == payment.reference)
         ).all()
-        assert len(rows) == 2
+        assert len(rows) == 3
         assert {row.channel for row in rows} == {
             NotificationChannel.SMS,
             NotificationChannel.PUSH,
+            NotificationChannel.EMAIL,
         }
         for row in rows:
             assert row.template_code == "payment.completed"
@@ -148,7 +149,7 @@ async def test_payment_worker_hands_outbox_notice_to_real_notifications_and_disp
         env.runtime.worker.run_once()
 
     rows = _notifications_by_channel(env.sessions, payment.reference)
-    assert len(rows) == 2
+    assert len(rows) == 3
     for row in rows.values():
         assert row.status is NotificationStatus.SENT
         assert row.attempt_count == 1
@@ -157,6 +158,7 @@ async def test_payment_worker_hands_outbox_notice_to_real_notifications_and_disp
         assert row.next_retry_at is None
     assert PHONE_NUMBER in caplog.text
     assert str(CUSTOMER.account_id) in caplog.text
+    assert "notify@example.test" in caplog.text
 
     with env.sessions() as session:
         payment_row = session.get(Payment, payment.reference)
@@ -166,7 +168,7 @@ async def test_payment_worker_hands_outbox_notice_to_real_notifications_and_disp
     assert [entry["kind"] for entry in support["notifications"]] == ["payment.completed"]
     assert len(support["notifications"]) == 1
     channels = {channel["channel"]: channel for channel in support["notifications"][0]["channels"]}
-    assert set(channels) == {"SMS", "PUSH"}
+    assert set(channels) == {"SMS", "PUSH", "EMAIL"}
     assert all(channel["status"] == "SENT" for channel in channels.values())
     assert all(channel["attempts"] == 1 for channel in channels.values())
 
@@ -212,7 +214,11 @@ async def test_real_handoff_rolls_back_on_failure_and_retries_outbox(notificatio
     await env.worker.run_once()
 
     rows = _notifications_by_channel(env.sessions, payment.reference)
-    assert set(rows) == {NotificationChannel.SMS, NotificationChannel.PUSH}
+    assert set(rows) == {
+        NotificationChannel.SMS,
+        NotificationChannel.PUSH,
+        NotificationChannel.EMAIL,
+    }
     with env.sessions() as session:
         assert session.scalars(select(NotificationOutbox)).all() == []
     assert "NOTIFICATION_HANDED_OFF" in _audit_actions(env.sessions, payment.reference)
@@ -252,6 +258,7 @@ async def test_hard_case_5_sms_provider_down_keeps_payment_completed_and_retries
     rows = _notifications_by_channel(env.sessions, payment.reference)
     sms = rows[NotificationChannel.SMS]
     push = rows[NotificationChannel.PUSH]
+    email = rows[NotificationChannel.EMAIL]
     assert sms.status is NotificationStatus.PENDING
     assert sms.attempt_count == 1
     assert sms.last_attempt_at is not None
@@ -263,6 +270,11 @@ async def test_hard_case_5_sms_provider_down_keeps_payment_completed_and_retries
     assert push.last_attempt_at is not None
     assert push.last_error is None
     assert push.next_retry_at is None
+    assert email.status is NotificationStatus.SENT
+    assert email.attempt_count == 1
+    assert email.last_attempt_at is not None
+    assert email.last_error is None
+    assert email.next_retry_at is None
     with env.sessions() as session:
         payment_row = session.get(Payment, payment.reference)
         assert payment_row is not None
