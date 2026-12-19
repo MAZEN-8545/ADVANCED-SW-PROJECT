@@ -9,6 +9,7 @@ run against a disposable local broker.
 from __future__ import annotations
 
 import os
+import time
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from app.broker.messages import (
     MessageEnvelope,
     NotificationRequestedPayload,
 )
+from app.broker.protocol import BrokerDelivery
 from app.broker.rabbitmq import RabbitMQBroker
 
 
@@ -30,6 +32,23 @@ def broker_url() -> str:
     if not url:
         pytest.skip("Set PAYLINK_TEST_BROKER_URL to run RabbitMQ broker integration tests")
     return url
+
+
+def _receive_eventually(
+    broker: RabbitMQBroker,
+    queue: str,
+    *,
+    timeout: float = 5.0,
+    interval: float = 0.05,
+) -> BrokerDelivery | None:
+    """Wait for asynchronous broker routing, such as dead-lettering, to complete."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        delivery = broker.receive(queue)
+        if delivery is not None:
+            return delivery
+        time.sleep(interval)
+    return broker.receive(queue)
 
 
 def test_rabbitmq_round_trip_ack_and_dead_letter(broker_url):
@@ -79,8 +98,10 @@ def test_rabbitmq_round_trip_ack_and_dead_letter(broker_url):
         dead = broker.receive(settings.notification_queue)
         assert dead is not None
         broker.reject(dead, requeue=False)
-        dead_letter = broker.receive(settings.dead_letter_queue)
-        assert dead_letter is not None
+        dead_letter = _receive_eventually(broker, settings.dead_letter_queue)
+        assert (
+            dead_letter is not None
+        ), "dead-lettered message did not reach the DLQ within 5 seconds"
         assert dead_letter.message_id == envelope.id
         assert MessageEnvelope.from_json(dead_letter.body) == envelope
         broker.ack(dead_letter)
