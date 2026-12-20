@@ -34,7 +34,7 @@ from app.payment_processing.contracts import (
     PaymentPorts,
     Principal,
 )
-from app.payment_processing.models import NotificationOutbox, Payment
+from app.payment_processing.models import NotificationOutbox, Payment, RefundRequest
 from app.payment_processing.retries import PaymentWorker, RequeryPayment
 from app.payment_processing.service import PaymentService
 from app.shared.db import Base
@@ -312,6 +312,22 @@ async def pay(client, inquiry, key="pay-1", role="customer"):
 def balance(env, payer=CUSTOMER):
     with env.sessions() as session:
         return env.ports.balance(session, payer.account_id)
+
+
+def use_aquaco_mock(env, monkeypatch, transport):
+    adapter = AquaCoAdapter("http://mock", transport=transport)
+    pay_requests = []
+
+    async def inquire(service):
+        return await adapter.inquire(service)
+
+    async def pay(_code, request):
+        pay_requests.append(request)
+        return await adapter.pay(request)
+
+    monkeypatch.setattr(env.biller, "inquire", inquire)
+    monkeypatch.setattr(env.biller, "pay", pay)
+    return pay_requests
 
 
 def events(client, reference):
@@ -991,3 +1007,150 @@ async def test_unsupported_biller_cannot_be_inquired_or_charged(
     assert "integration work is required" in detail.lower()
     assert "gasco" in detail.lower()
     assert balance(env) == (Decimal("400.00"), Decimal("0.00"))
+
+
+@pytest.mark.asyncio
+async def test_repeated_http_payment_request_replays_completed_aquaco_payment(
+    payment_env,
+    payment_client,
+    monkeypatch,
+):
+    env = payment_env
+    transport = ASGITransport(app=aquaco_app(normal_delay=0))
+    pay_requests = use_aquaco_mock(env, monkeypatch, transport)
+
+    async with payment_client as client:
+        inquiry = await quote(
+            client, service="aquaco", fields={"number": "87654321"}
+        )
+        assert inquiry.status_code == 201, inquiry.text
+        assert inquiry.json()["amount"] == "240.00"
+
+        first = await pay(
+            client, inquiry.json()["reference"], key="same-http-key"
+        )
+        assert first.status_code == 200
+        payment = first.json()
+        assert payment["status"] == "Completed"
+
+        replay = await pay(
+            client, inquiry.json()["reference"], key="same-http-key"
+        )
+        assert replay.status_code == 200
+        assert replay.json() == payment
+
+        support = (
+            await client.get(
+                f"/api/support/payments/{payment['reference']}",
+                headers=auth("support"),
+            )
+        ).json()
+        assert [entry["kind"] for entry in support["ledger_entries"]] == [
+            "HOLD",
+            "CAPTURE",
+            "FEE",
+        ]
+
+    assert len(pay_requests) == 1
+    assert balance(env) == (Decimal("157.50"), Decimal("0.00"))
+
+
+@pytest.mark.asyncio
+async def test_new_payment_attempt_for_already_paid_aquaco_bill_is_rejected_and_released(
+    payment_env,
+    payment_client,
+    monkeypatch,
+):
+    env = payment_env
+    with env.sessions.begin() as session:
+        env.ports.ledger(
+            session, CUSTOMER.account_id, None, "TOPUP", Decimal("300.00")
+        )
+    transport = ASGITransport(app=aquaco_app(normal_delay=0))
+    pay_requests = use_aquaco_mock(env, monkeypatch, transport)
+
+    async with payment_client as client:
+        first_inquiry = await quote(
+            client, service="aquaco", fields={"number": "87654321"}
+        )
+        assert first_inquiry.status_code == 201, first_inquiry.text
+        first = (
+            await pay(
+                client,
+                first_inquiry.json()["reference"],
+                key="first-aquaco-key",
+            )
+        ).json()
+        assert first["status"] == "Completed"
+        assert balance(env) == (Decimal("457.50"), Decimal("0.00"))
+
+        second_inquiry = await quote(
+            client, service="aquaco", fields={"number": "87654321"}
+        )
+        assert second_inquiry.status_code == 201, second_inquiry.text
+        second = (
+            await pay(
+                client,
+                second_inquiry.json()["reference"],
+                key="second-aquaco-key",
+            )
+        ).json()
+        assert second["reference"] != first["reference"]
+        assert second["status"] == "Refunded"
+        assert second["reason"] == "This water bill has already been paid."
+
+        original = await client.get(
+            f"/api/payments/{first['reference']}", headers=auth("customer")
+        )
+        assert original.json()["status"] == "Completed"
+
+        first_support = (
+            await client.get(
+                f"/api/support/payments/{first['reference']}",
+                headers=auth("support"),
+            )
+        ).json()
+        second_support = (
+            await client.get(
+                f"/api/support/payments/{second['reference']}",
+                headers=auth("support"),
+            )
+        ).json()
+        assert [entry["kind"] for entry in first_support["ledger_entries"]] == [
+            "HOLD",
+            "CAPTURE",
+            "FEE",
+        ]
+        assert [entry["kind"] for entry in second_support["ledger_entries"]] == [
+            "HOLD",
+            "RELEASE",
+        ]
+        assert [
+            event["to_status"]
+            for event in second_support["events"]
+            if event["kind"] == "STATUS_CHANGE"
+        ] == ["Initiated", "FundsHeld", "SentToBiller", "Failed", "Refunded"]
+        assert balance(env) == (Decimal("457.50"), Decimal("0.00"))
+
+        refund = await client.post(
+            f"/api/payments/{second['reference']}/refund-requests",
+            headers=auth("customer"),
+            json={"reason": "duplicate bill"},
+        )
+        assert refund.status_code == 409
+        assert balance(env) == (Decimal("457.50"), Decimal("0.00"))
+
+    assert len(pay_requests) == 2
+    with env.sessions() as session:
+        assert session.scalar(select(func.count()).select_from(RefundRequest)) == 0
+        second_entries = (
+            session.execute(
+                text(
+                    "SELECT kind FROM test_ledger WHERE reference=:reference ORDER BY id"
+                ),
+                {"reference": UUID(second["reference"])},
+            )
+            .scalars()
+            .all()
+        )
+        assert second_entries == ["HOLD", "RELEASE"]

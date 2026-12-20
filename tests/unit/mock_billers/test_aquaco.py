@@ -241,3 +241,47 @@ async def test_settlement_mismatch_rejects_invalid_value(client, value):
     )
     assert response.status_code == 400
     assert response.json()["error"] == "INVALID_CONTROL_MODE"
+
+
+@pytest.mark.asyncio
+async def test_second_payment_for_paid_meter_is_rejected_and_replay_kept(client):
+    first_payload = payment_xml("PAY-A-PAID-001")
+    first = await client.post("/soap/payment", content=first_payload)
+    assert first.status_code == 200
+    assert get_field(first, "Result") == "SUCCESS"
+
+    second = await client.post(
+        "/soap/payment",
+        content=payment_xml("PAY-A-PAID-002"),
+    )
+    assert second.status_code == 409
+    assert get_field(second, "Result") == "FAILED"
+    assert get_field(second, "ErrorCode") == "WATER_ALREADY_PAID"
+    assert get_field(second, "Message") == "The water bill has already been paid."
+
+    replay = await client.post("/soap/payment", content=first_payload)
+    assert replay.status_code == 200
+    assert replay.content == first.content
+
+    rows = settlement_rows(await client.get("/settlements/latest"))
+    assert [(row["paylink_reference"], row["status"]) for row in rows] == [
+        ("PAY-A-PAID-001", "SUCCESS"),
+        ("PAY-A-PAID-002", "FAILED"),
+    ]
+    assert rows[1]["biller_reference"] == ""
+
+
+@pytest.mark.asyncio
+async def test_failed_payment_does_not_mark_meter_paid(client):
+    refused = await client.post(
+        "/soap/payment",
+        content=payment_xml("PAY-A-FAIL-NOT-PAID", amount="240.01"),
+    )
+    assert refused.status_code == 422
+
+    paid = await client.post(
+        "/soap/payment",
+        content=payment_xml("PAY-A-AFTER-FAIL"),
+    )
+    assert paid.status_code == 200
+    assert get_field(paid, "Result") == "SUCCESS"

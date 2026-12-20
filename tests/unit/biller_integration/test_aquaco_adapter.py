@@ -174,3 +174,32 @@ async def test_non_xml_response_returns_unknown():
 
     assert result.status == BillerStatus.UNKNOWN
     assert result.reason == "Invalid AquaCo XML response."
+
+
+@pytest.mark.asyncio
+async def test_idempotent_same_reference_returns_original_success(mock_env):
+    transport, _ = mock_env
+    adapter = make_adapter(transport)
+    request = make_request()
+
+    first = await adapter.pay(request)
+    second = await adapter.pay(request)
+
+    assert first.status == second.status == BillerStatus.SUCCESS
+    assert first.biller_ref is not None
+    assert second.biller_ref == first.biller_ref
+
+
+@pytest.mark.asyncio
+async def test_already_paid_meter_returns_already_paid_error(mock_env):
+    transport, _ = mock_env
+    adapter = make_adapter(transport)
+
+    first = await adapter.pay(make_request())
+    assert first.status == BillerStatus.SUCCESS
+
+    second = await adapter.pay(make_request())
+
+    assert second.status == BillerStatus.FAILED
+    assert second.error_code == "WATER_ALREADY_PAID"
+    assert second.reason == "This water bill has already been paid."
