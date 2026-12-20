@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections import defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from random import Random
@@ -18,6 +19,12 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from app.biller_integration.adapters.aquaco import AquaCoAdapter
 from app.biller_integration.adapters.electroco import ElectroCoAdapter
 from app.biller_integration.base import BillerResult, BillerStatus
+from app.biller_integration.config import load_config
+from app.biller_integration.gateway import BillerGateway
+from app.fees_commissions.cache import FeeConfigCache
+from app.fees_commissions.config import CommissionRule, FeesRules
+from app.fees_commissions.repository import FeeConfigRepository
+from app.fees_commissions.service import ConfiguredFeeService
 from app.main import create_app
 from app.payment_processing.config import PaymentRules
 from app.payment_processing.contracts import (
@@ -916,3 +923,72 @@ async def test_admin_daily_totals_net_refunds_and_use_cairo_business_days(
         ).json()
         assert next_day["payments_count"] == 1
         assert next_day["fees_earned"] == "2.50"
+
+
+@pytest.mark.asyncio
+async def test_inquiry_without_fee_rule_returns_meaningful_configuration_error(payment_env):
+    env = payment_env
+    repository = FeeConfigRepository()
+    env.service.ports = replace(
+        env.service.ports,
+        fees=ConfiguredFeeService(repository, FeeConfigCache(repository)),
+    )
+    client = AsyncClient(
+        transport=ASGITransport(app=create_app(env.service), raise_app_exceptions=False),
+        base_url="http://paylink.test",
+    )
+    async with client:
+        response = await quote(client)
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "fee rule" in detail.lower()
+    assert "electroco" in detail.lower()
+    assert "admin" in detail.lower() or "configur" in detail.lower()
+
+
+class UnsupportedCatalog:
+    def __init__(self, customer_sets_amount: bool):
+        self.customer_sets_amount = customer_sets_amount
+
+    def payable(self, _session, service_id, fields):
+        return PayableService(
+            "gasco-prepaid",
+            "GASCO",
+            fields["number"],
+            self.customer_sets_amount,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("customer_sets_amount", [False, True])
+async def test_unsupported_biller_cannot_be_inquired_or_charged(
+    payment_env,
+    payment_client,
+    customer_sets_amount,
+):
+    env = payment_env
+    env.service.ports = replace(
+        env.service.ports,
+        catalog=UnsupportedCatalog(customer_sets_amount),
+        billers=BillerGateway(load_config()),
+    )
+    payload = {
+        "service_id": "gasco-prepaid",
+        "fields": {"number": "12345678"},
+    }
+    if customer_sets_amount:
+        payload["amount"] = "100.00"
+
+    async with payment_client as client:
+        response = await client.post(
+            "/api/payments/inquiries",
+            headers=auth("customer"),
+            json=payload,
+        )
+
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "integration work is required" in detail.lower()
+    assert "gasco" in detail.lower()
+    assert balance(env) == (Decimal("400.00"), Decimal("0.00"))
