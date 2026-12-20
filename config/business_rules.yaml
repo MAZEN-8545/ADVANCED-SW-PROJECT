@@ -14,6 +14,16 @@ fees:
     tiers:
       - { up_to: "200.00", fee: "2.00" }
       - { above: "200.00", fee: "4.00" }
+  # Demo-catalog aliases: public service IDs must be quotable on a clean Compose
+  # checkout. Keep these values aligned with their category rules above (and any
+  # FR-24 admin replacement) until the demo services are replaced by real catalog data.
+  electroco-prepaid: { type: fixed, amount: "2.50" }
+  aquaco-water: { type: fixed, amount: "2.50" }
+  topupnet-mobile:
+    type: percentage
+    rate: "0.015"
+    minimum: "1.00"
+    rounding: ROUND_HALF_UP
 promotion:
   biller: null          # one chosen biller, e.g. electroco
   start_date: null      # inclusive, Cairo time

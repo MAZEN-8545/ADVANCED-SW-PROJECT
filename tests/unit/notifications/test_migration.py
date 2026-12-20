@@ -156,10 +156,11 @@ def test_notifications_migration_exists_and_follows_0012_in_chain():
         for path in sorted(VERSIONS.glob("[0-9][0-9][0-9][0-9]_*.py"))
     }
     assert revisions["0013"]["down_revision"] == "0012"
+    assert revisions["0014"]["down_revision"] == "0013"
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0013"}
+    assert heads == {"0014"}
 
 
 def test_alembic_env_registers_notification_models():

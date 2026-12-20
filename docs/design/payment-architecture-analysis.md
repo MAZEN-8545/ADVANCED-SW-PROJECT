@@ -12,4 +12,8 @@ Each biller call has a configured deadline. Definitive failure releases the hold
 
 ### Modifiability
 
-Payment uses normalized adapters rather than ElectroCo-specific fields or AquaCo XML. Changing ElectroCo to integer piasters or replacing a provider requires the respective adapter or the consumer to change, provided the port remains stable. State rules and retry scheduling are separate from HTTP and ledger details. The trade-off is that module ports share a SQLAlchemy transaction and PostgreSQL semantics; extracting Wallet as a network service would require a new consistency design. The first event-driven evolution should retain versioned payment events and stable IDs for Notifications and Reconciliation, add an acknowledged outbox relay and idempotent consumers, and measure lag. The broker remains an open team selection. Validate NFR-4 with a new biller adapter and its registration/configuration after the owner factory is integrated.
+Payment uses normalized adapters rather than ElectroCo-specific fields or AquaCo XML. Changing ElectroCo to integer piasters or replacing a provider requires the respective adapter or the consumer to change, provided the port remains stable. State rules and retry scheduling are separate from HTTP and ledger details. The trade-off is that module ports share a SQLAlchemy transaction and PostgreSQL semantics; extracting Wallet as a network service would require a new consistency design. Notification handoff uses an acknowledged outbox relay and idempotent RabbitMQ consumer
+(`app/broker/`, optional via `BROKER_ENABLED=true`); local outbox handoff remains the
+default without a broker. Production broker HA/TLS/monitoring remain deployment choices.
+Validate NFR-4 with a new biller adapter and its registration/configuration after the
+owner factory is integrated.

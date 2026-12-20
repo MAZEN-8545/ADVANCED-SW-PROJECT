@@ -95,25 +95,52 @@ Git history contains no earlier Phase 2 State commits. No commits were created i
 
 ## Observer — notification fan-out
 
-- **Problem:** One payment notice must become SMS and Push deliveries, with retries and
-  per-channel status, without making payment success depend on a provider.
+- **Problem:** One payment notice must become SMS, Push and Email deliveries, with
+  retries and per-channel status, without making payment success depend on a provider.
 - **Before:** Calling an SMS client directly from `PaymentService` would put external I/O
   and provider failures inside the money transaction.
 - **Final:** Payment Processing only stages an outbox row. `NotificationService` persists
-  one delivery row per configured channel, and `SmsObserver`/`PushObserver` implement the
-  `NotificationObserver` interface in
+  one delivery row per configured channel, and `SmsObserver`/`PushObserver`/`EmailObserver`
+  implement the `NotificationObserver` interface in
   [`observers.py`](../../app/notifications/observers.py). The observer receives a
   `DeliveryRequest`; providers are injected (`SimulatedSmsProvider`,
-  `SimulatedPushProvider`), so a provider failure is recorded and retried by
-  `NotificationWorker` rather than raised into the payment transaction. `EmailObserver` is
-  interface-only in this phase.
+  `SimulatedPushProvider`, `SimulatedEmailProvider`), so a provider failure is recorded
+  and retried by `NotificationWorker` rather than raised into the payment transaction.
+  Missing email/phone contact data is recorded as a failed delivery attempt and follows
+  the same retry/`UNDELIVERED` policy.
 - **Tests:** [`tests/unit/notifications`](../../tests/unit/notifications) cover rendering,
-  deduplication, retry and exhaustion;
+  deduplication, retry and exhaustion; the integration suite checks all three channels;
   [`tests/integration/test_notifications_integration.py`](../../tests/integration/test_notifications_integration.py)
   covers the real outbox handoff and hard case 5.
 - **References:** [`observers.py`](../../app/notifications/observers.py),
   [`service.py`](../../app/notifications/service.py),
   [`worker.py`](../../app/notifications/worker.py), [ADR 005](../adr/005-notifications-template-and-delivery-contract.md).
+
+## Adapter + transactional outbox — optional RabbitMQ notification bridge
+
+- **Problem:** Moving notification handoff over a broker must add an acknowledged
+  transport without weakening the payment transaction, losing notices, or duplicating
+  notifications on redelivery.
+- **Final:** `app/broker/` hides RabbitMQ behind the `MessageBroker` protocol
+  (`publish`, `ensure_topology`, `receive`, `ack`, `reject`, `close`).
+  `NotificationOutboxRelay` claims due outbox rows with a lease, publishes a versioned
+  `MessageEnvelope` with persistent delivery and `mandatory=True`, and relies on
+  publisher confirms before marking `published_at`. `NotificationBrokerConsumerWorker`
+  validates the envelope, writes the `broker_processed_messages` inbox row,
+  Notification rows, outbox deletion and `NOTIFICATION_HANDED_OFF` audit in one
+  transaction, then acks; failed processing republishes with `x-retry-count` and
+  malformed/mismatched/exhausted messages go to the DLX/DLQ. The stable outbox/notice
+  ID makes retries idempotent. With `BROKER_ENABLED=false` the existing local handoff
+  remains the default.
+- **Tests:** [`tests/unit/broker`](../../tests/unit/broker) use an in-memory transport
+  for config, envelope validation, relay/consumer idempotency, retry/DLQ and migration
+  checks; [`tests/integration/test_broker_integration.py`](../../tests/integration/test_broker_integration.py)
+  is an opt-in real RabbitMQ round-trip/ack/reject test gated on
+  `PAYLINK_TEST_BROKER_URL`. Compose and CI start RabbitMQ and enable the bridge.
+- **References:** [`app/broker`](../../app/broker),
+  [`migrations/versions/0014_broker.py`](../../migrations/versions/0014_broker.py),
+  [ADR 002](../adr/002-module-communication.md),
+  [`deployment-comparison.md`](../deployment-comparison.md).
 
 ## Repository — persisted configuration and settlement data
 

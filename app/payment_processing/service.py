@@ -325,6 +325,11 @@ class PaymentService:
             now = self.clock()
             dialect = session.get_bind().dialect.name
             insert_fn = pg_insert if dialect == "postgresql" else sqlite_insert
+            conflict_target = (
+                {"constraint": KEY_CONSTRAINT}
+                if dialect == "postgresql"
+                else {"index_elements": ["payer_id", "idempotency_key"]}
+            )
             statement = (
                 insert_fn(Payment)
                 .values(
@@ -340,7 +345,7 @@ class PaymentService:
                     created_at=now,
                     updated_at=now,
                 )
-                .on_conflict_do_nothing(constraint=KEY_CONSTRAINT)
+                .on_conflict_do_nothing(**conflict_target)
                 .returning(Payment)
             )
             payment = session.scalars(statement).one_or_none()
@@ -574,6 +579,7 @@ class PaymentService:
                 actor_id=None,
                 actor_role="system",
                 action="FEE_INCOME_RECORDED",
+                reason="biller confirmed",
                 object_type="payment",
                 object_id=payment.reference,
                 details={

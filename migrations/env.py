@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, pool
 from app.accounts_wallet import models as wallet_models  # noqa: F401
 from app.biller_catalog import models as catalog_models  # noqa: F401
 from app.biller_integration import models as biller_models  # noqa: F401
+from app.broker import models as broker_models  # noqa: F401
 from app.fees_commissions import models as fee_models  # noqa: F401
 from app.fraud_checks import models as fraud_models  # noqa: F401
 from app.notifications import models as notification_models  # noqa: F401
