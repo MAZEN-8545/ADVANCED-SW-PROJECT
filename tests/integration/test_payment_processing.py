@@ -22,7 +22,6 @@ from app.biller_integration.base import BillerResult, BillerStatus
 from app.biller_integration.config import load_config
 from app.biller_integration.gateway import BillerGateway
 from app.fees_commissions.cache import FeeConfigCache
-from app.fees_commissions.config import CommissionRule, FeesRules
 from app.fees_commissions.repository import FeeConfigRepository
 from app.fees_commissions.service import ConfiguredFeeService
 from app.main import create_app
