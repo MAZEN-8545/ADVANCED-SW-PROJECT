@@ -60,6 +60,10 @@ class BillerGateway:
     def _environment(self) -> Mapping[str, str]:
         return self.environ if self.environ is not None else os.environ
 
+    def supports_biller(self, biller_code: str) -> bool:
+        """Report whether an integration adapter exists for this biller code."""
+        return factory.is_biller_supported(biller_code)
+
     @staticmethod
     def _case_get(mapping: object, key: str) -> Any:
         if not isinstance(mapping, Mapping):

@@ -17,7 +17,12 @@ from uuid import UUID
 from sqlalchemy import event
 from sqlalchemy.orm import Session
 
-from app.payment_processing.contracts import PayableService, PaymentFee, Principal
+from app.payment_processing.contracts import (
+    FeeConfigurationError,
+    PayableService,
+    PaymentFee,
+    Principal,
+)
 
 from .cache import FeeConfigCache
 from .commission import CommissionPolicy
@@ -190,7 +195,7 @@ class FeeService:
         strategy = self._strategies.get(service.biller_code.strip().upper())
         if strategy is not None:
             return strategy
-        raise ValueError(
+        raise FeeConfigurationError(
             f"no fee rule for service_id={service.service_id!r} "
             f"or biller_code={service.biller_code!r}"
         )

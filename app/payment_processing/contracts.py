@@ -48,6 +48,10 @@ class PaymentError(Exception):
         self.status_code = status_code
 
 
+class FeeConfigurationError(ValueError):
+    """The payable service has no usable fee rule configured."""
+
+
 class InquiryRefused(Exception):
     """The biller explicitly refused inquiry; message is safe to show the customer."""
 

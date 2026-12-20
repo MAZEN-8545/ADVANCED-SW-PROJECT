@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   BookOpen,
   Edit3,
   Plus,
@@ -12,7 +13,7 @@ import {
 import { ActiveBadge } from '@/components/admin/AdminBadges';
 import { EmptyState, LoadError, TableSkeleton } from '@/components/common/States';
 import { PageHeader } from '@/components/common/PageHeader';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -42,6 +43,7 @@ import type {
   AdminCatalogField,
   AdminCatalogService,
   BillerCategory,
+  FeeRule,
 } from '@/types/api';
 
 const CATEGORIES: BillerCategory[] = ['ELECTRICITY', 'WATER', 'MOBILE', 'INTERNET'];
@@ -74,6 +76,300 @@ function decimalInputError(value: string, label: string): string | null {
     return `${label} must be a positive decimal string with up to 2 decimal places.`;
   }
   return null;
+}
+
+const FEE_DECIMAL_PATTERN = /^(?:0|[1-9]\d*)(?:\.\d+)?$/;
+
+function feeDecimalError(value: string, label: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return `${label} is required.`;
+  if (!FEE_DECIMAL_PATTERN.test(trimmed)) {
+    return `${label} must be a non-negative decimal string.`;
+  }
+  return null;
+}
+
+interface TierDraft {
+  up_to: string;
+  above: string;
+  fee: string;
+}
+
+function CatalogFeeRuleDialog({
+  open,
+  onOpenChange,
+  feeKey,
+  loading,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  feeKey?: string;
+  loading: boolean;
+  onSubmit: (key: string, reason: string, nextRule: FeeRule) => Promise<boolean>;
+}) {
+  const [key, setKey] = useState('');
+  const [type, setType] = useState<FeeRule['type']>('fixed');
+  const [amount, setAmount] = useState('');
+  const [rate, setRate] = useState('');
+  const [minimum, setMinimum] = useState('0.00');
+  const [tiers, setTiers] = useState<TierDraft[]>([{ up_to: '', above: '', fee: '' }]);
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setKey(feeKey ?? '');
+    setType('fixed');
+    setAmount('');
+    setRate('');
+    setMinimum('0.00');
+    setTiers([{ up_to: '', above: '', fee: '' }]);
+    setReason('');
+    setError(null);
+  }, [open, feeKey]);
+
+  const updateTier = (index: number, field: keyof TierDraft, value: string) => {
+    setTiers((current) =>
+      current.map((tier, tierIndex) =>
+        tierIndex === index ? { ...tier, [field]: value } : tier,
+      ),
+    );
+  };
+
+  const submit = () => {
+    const trimmedKey = key.trim();
+    if (!trimmedKey) {
+      setError('Fee key is required.');
+      return;
+    }
+    if (!reason.trim()) {
+      setError('An audit reason is required.');
+      return;
+    }
+    let nextRule: FeeRule;
+    if (type === 'fixed') {
+      const amountError = feeDecimalError(amount, 'Fixed amount');
+      if (amountError) {
+        setError(amountError);
+        return;
+      }
+      nextRule = { type: 'fixed', amount: amount.trim() };
+    } else if (type === 'percentage') {
+      const rateError = feeDecimalError(rate, 'Rate');
+      const minError = feeDecimalError(minimum, 'Minimum');
+      if (rateError || minError) {
+        setError(rateError ?? minError);
+        return;
+      }
+      nextRule = {
+        type: 'percentage',
+        rate: rate.trim(),
+        minimum: minimum.trim(),
+        rounding: 'ROUND_HALF_UP',
+      };
+    } else {
+      if (tiers.length === 0) {
+        setError('Add at least one tier.');
+        return;
+      }
+      const parsedTiers: { up_to?: string | null; above?: string | null; fee: string }[] = [];
+      for (let index = 0; index < tiers.length; index += 1) {
+        const tier = tiers[index];
+        const upTo = tier.up_to.trim();
+        const above = tier.above.trim();
+        const fee = tier.fee.trim();
+        if (!upTo && !above) {
+          setError(`Tier ${index + 1} needs an "up to" or "above" boundary.`);
+          return;
+        }
+        if (upTo && above) {
+          setError(`Tier ${index + 1} cannot set both "up to" and "above".`);
+          return;
+        }
+        const boundError = feeDecimalError(upTo || above, `Tier ${index + 1} boundary`);
+        const feeError = feeDecimalError(fee, `Tier ${index + 1} fee`);
+        if (boundError || feeError) {
+          setError(boundError ?? feeError);
+          return;
+        }
+        parsedTiers.push({
+          up_to: upTo || null,
+          above: above || null,
+          fee,
+        });
+      }
+      nextRule = { type: 'tiered', tiers: parsedTiers };
+    }
+    setError(null);
+    void onSubmit(trimmedKey, reason.trim(), nextRule).then((ok) => {
+      if (ok) onOpenChange(false);
+    });
+  };
+
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && loading) return;
+        onOpenChange(next);
+      }}
+      title={feeKey ? `Configure fee rule: ${feeKey}` : 'Add fee rule'}
+      description="Fee keys match a service public ID or biller code. Changes are audited with your reason."
+      confirmLabel="Save fee rule"
+      onConfirm={submit}
+      loading={loading}
+    >
+      {error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="catalog-fee-key">Fee key</Label>
+          <Input
+            id="catalog-fee-key"
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+            disabled={Boolean(feeKey)}
+            placeholder="e.g. electricity or mobile_topup"
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="catalog-fee-type">Rule type</Label>
+          <Select value={type} onValueChange={(value) => setType(value as FeeRule['type'])}>
+            <SelectTrigger id="catalog-fee-type">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="fixed">Fixed fee</SelectItem>
+              <SelectItem value="percentage">Percentage fee</SelectItem>
+              <SelectItem value="tiered">Tiered fee</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        {type === 'fixed' ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="catalog-fee-amount">Fixed amount (EGP)</Label>
+            <Input
+              id="catalog-fee-amount"
+              inputMode="decimal"
+              value={amount}
+              onChange={(event) => setAmount(event.target.value)}
+            />
+          </div>
+        ) : null}
+        {type === 'percentage' ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="catalog-fee-rate">Rate</Label>
+              <Input
+                id="catalog-fee-rate"
+                inputMode="decimal"
+                value={rate}
+                onChange={(event) => setRate(event.target.value)}
+                placeholder="e.g. 0.015"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="catalog-fee-minimum">Minimum fee (EGP)</Label>
+              <Input
+                id="catalog-fee-minimum"
+                inputMode="decimal"
+                value={minimum}
+                onChange={(event) => setMinimum(event.target.value)}
+              />
+            </div>
+          </div>
+        ) : null}
+        {type === 'tiered' ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Tiers</Label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setTiers((current) => [...current, { up_to: '', above: '', fee: '' }])
+                }
+              >
+                <Plus />
+                Add tier
+              </Button>
+            </div>
+            {tiers.map((tier, index) => (
+              <div
+                key={index}
+                className="grid gap-2 rounded-lg border border-border/70 p-2.5 sm:grid-cols-4"
+              >
+                <div>
+                  <Label htmlFor={`catalog-tier-up-to-${index}`} className="text-xs">
+                    Up to
+                  </Label>
+                  <Input
+                    id={`catalog-tier-up-to-${index}`}
+                    className="mt-1"
+                    inputMode="decimal"
+                    value={tier.up_to}
+                    onChange={(event) => updateTier(index, 'up_to', event.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor={`catalog-tier-above-${index}`} className="text-xs">
+                    Above
+                  </Label>
+                  <Input
+                    id={`catalog-tier-above-${index}`}
+                    className="mt-1"
+                    inputMode="decimal"
+                    value={tier.above}
+                    onChange={(event) => updateTier(index, 'above', event.target.value)}
+                  />
+                </div>
+                <div>
+                  <Label htmlFor={`catalog-tier-fee-${index}`} className="text-xs">
+                    Fee (EGP)
+                  </Label>
+                  <Input
+                    id={`catalog-tier-fee-${index}`}
+                    className="mt-1"
+                    inputMode="decimal"
+                    value={tier.fee}
+                    onChange={(event) => updateTier(index, 'fee', event.target.value)}
+                  />
+                </div>
+                <div className="flex items-end">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={tiers.length <= 1}
+                    onClick={() =>
+                      setTiers((current) => current.filter((_, tierIndex) => tierIndex !== index))
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div className="space-y-1.5">
+          <Label htmlFor="catalog-fee-reason">Audit reason</Label>
+          <Input
+            id="catalog-fee-reason"
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            maxLength={200}
+            placeholder="Why is this configuration changing?"
+          />
+        </div>
+      </div>
+    </ConfirmDialog>
+  );
 }
 
 function BillerFormDialog({
@@ -514,6 +810,7 @@ type ModalState =
   | { type: 'create-field'; publicId: string }
   | { type: 'edit-field'; publicId: string; field: AdminCatalogField }
   | { type: 'delete-field'; publicId: string; field: AdminCatalogField }
+  | { type: 'configure-fee'; service: AdminCatalogService }
   | null;
 
 export function AdminCatalogPage() {
@@ -614,6 +911,9 @@ export function AdminCatalogPage() {
                         </Badge>
                         <Badge variant="outline">{category.label}</Badge>
                         <ActiveBadge active={biller.active} />
+                        {biller.adapter_supported === false ? (
+                          <Badge variant="warning">Not payable</Badge>
+                        ) : null}
                       </div>
                       <CardDescription>
                         Integration style: {biller.integration_style ?? 'Not configured'} ·{' '}
@@ -649,6 +949,17 @@ export function AdminCatalogPage() {
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
+                  {biller.adapter_supported === false ? (
+                    <Alert variant="warning">
+                      <AlertTriangle />
+                      <AlertTitle>Integration work required</AlertTitle>
+                      <AlertDescription>
+                        No biller adapter is implemented for code {biller.code}. Customers
+                        cannot pay this biller&apos;s services until a payment integration
+                        adapter, configuration and tests are added.
+                      </AlertDescription>
+                    </Alert>
+                  ) : null}
                   {biller.services.length === 0 ? (
                     <p className="rounded-lg border border-dashed border-border bg-muted/30 px-4 py-5 text-center text-sm text-muted-foreground">
                       No services configured for this biller.
@@ -669,6 +980,9 @@ export function AdminCatalogPage() {
                               <ActiveBadge active={service.active} />
                               {service.customer_sets_amount ? (
                                 <Badge variant="info">Customer sets amount</Badge>
+                              ) : null}
+                              {service.fee_rule_configured === false ? (
+                                <Badge variant="warning">Fee rule missing</Badge>
                               ) : null}
                             </div>
                             <p className="text-xs text-muted-foreground">
@@ -705,6 +1019,27 @@ export function AdminCatalogPage() {
                             </Button>
                           </div>
                         </div>
+
+                        {service.fee_rule_configured === false ? (
+                          <Alert variant="warning" className="mt-4">
+                            <AlertTriangle />
+                            <AlertTitle>Payment fee not configured</AlertTitle>
+                            <AlertDescription>
+                              No fee rule is configured for this service. Customers cannot
+                              complete a payment until an administrator configures one.
+                              <div className="mt-3">
+                                <Button
+                                  size="sm"
+                                  onClick={() =>
+                                    setModal({ type: 'configure-fee', service })
+                                  }
+                                >
+                                  Configure fee rule
+                                </Button>
+                              </div>
+                            </AlertDescription>
+                          </Alert>
+                        ) : null}
 
                         <div className="mt-4">
                           {service.input_fields.length === 0 ? (
@@ -881,6 +1216,21 @@ export function AdminCatalogPage() {
           }
           return Promise.resolve(false);
         }}
+      />
+
+      <CatalogFeeRuleDialog
+        open={modal?.type === 'configure-fee'}
+        feeKey={modal?.type === 'configure-fee' ? modal.service.public_id : undefined}
+        onOpenChange={(open) => {
+          if (!open && !pending) setModal(null);
+        }}
+        loading={pending}
+        onSubmit={(key, reason, rule) =>
+          run(
+            () => adminService.updateFeeRule(key, reason, rule),
+            'Fee rule saved.',
+          )
+        }
       />
 
       <ConfirmDialog

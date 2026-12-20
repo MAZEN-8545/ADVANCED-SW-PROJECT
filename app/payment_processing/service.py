@@ -21,6 +21,7 @@ from app.shared.audit import record_audit
 
 from .config import PaymentRules
 from .contracts import (
+    FeeConfigurationError,
     InquiryRefused,
     PayableService,
     PaymentError,
@@ -205,6 +206,16 @@ class PaymentService:
         with self.sessions() as session:
             return self.ports.catalog.payable(session, service_id, fields)
 
+    def _ensure_biller_supported(self, biller_code: str) -> None:
+        """Reject billers that have no registered integration adapter."""
+        checker = getattr(self.ports.billers, "supports_biller", None)
+        if callable(checker) and not checker(biller_code):
+            raise PaymentError(
+                422,
+                f"Biller {biller_code!r} has no payment integration adapter; "
+                "integration work is required before this service can be paid.",
+            )
+
     async def inquire(
         self,
         payer: Principal,
@@ -213,6 +224,7 @@ class PaymentService:
         amount: Decimal | None,
     ) -> BillInquiry:
         service = await run_in_threadpool(self._payable, service_id, fields)
+        self._ensure_biller_supported(service.biller_code)
         if service.customer_sets_amount:
             if not valid_money(amount):
                 raise PaymentError(422, "a valid top-up amount is required")
@@ -230,7 +242,15 @@ class PaymentService:
         amount: Decimal,
     ) -> BillInquiry:
         with self.sessions.begin() as session:
-            prices = self.ports.fees.quote(session, service, amount, payer)
+            try:
+                prices = self.ports.fees.quote(session, service, amount, payer)
+            except FeeConfigurationError as error:
+                raise PaymentError(
+                    422,
+                    f"No fee rule is configured for service {service.service_id!r} "
+                    f"(biller {service.biller_code!r}). An administrator must configure "
+                    "a fee rule before payments can be accepted.",
+                ) from error
             if (
                 not valid_money(prices.fee, allow_zero=True)
                 or not valid_money(prices.commission, allow_zero=True)
@@ -306,8 +326,10 @@ class PaymentService:
             return replay
         try:
             inquiry = await run_in_threadpool(self._load_inquiry, payer, inquiry_reference)
+            service = self._quoted_service(inquiry)
+            self._ensure_biller_supported(service.biller_code)
             if not inquiry.customer_sets_amount:
-                current = await self._inquire_amount(self._quoted_service(inquiry))
+                current = await self._inquire_amount(service)
                 if current != inquiry.amount:
                     raise PaymentError(409, "bill amount changed; request a new quote")
             payment, created = await run_in_threadpool(self._reserve, payer, inquiry, key)
