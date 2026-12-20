@@ -23,6 +23,7 @@ REASONS = {
     "WATER_METER_UNKNOWN": "The water meter number does not exist.",
     "WATER_AMOUNT_EXCEEDED": "The payment amount exceeds the bill amount.",
     "WATER_ACCOUNT_BLOCKED": "This water account cannot accept payments.",
+    "WATER_ALREADY_PAID": "This water bill has already been paid.",
     "WATER_SYSTEM_ERROR": "AquaCo is currently unavailable. Please try again later.",
 }
 

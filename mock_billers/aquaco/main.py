@@ -20,6 +20,7 @@ ERRORS = {
     "WATER_METER_UNKNOWN": (404, "Water meter does not exist."),
     "WATER_AMOUNT_EXCEEDED": (422, "Paid value cannot exceed the bill amount."),
     "WATER_ACCOUNT_BLOCKED": (409, "Water account cannot accept payment."),
+    "WATER_ALREADY_PAID": (409, "The water bill has already been paid."),
     "WATER_SYSTEM_ERROR": (503, "AquaCo system error."),
 }
 
@@ -58,6 +59,7 @@ def create_app(normal_delay=3.0):
     app = FastAPI()
     mode = {"name": "normal", "value": None}
     payments = {}
+    paid_meters = set()
     settlements: dict[str, SettlementRecord] = {}
 
     async def deliver(response):
@@ -122,6 +124,8 @@ def create_app(normal_delay=3.0):
         meter, value = data["WaterMeterNo"], data["PaidValue"]
         if meter != "87654321":
             code = "WATER_METER_UNKNOWN"
+        elif meter in paid_meters:
+            code = "WATER_ALREADY_PAID"
         elif not AMOUNT_PATTERN.fullmatch(value):
             return xml_response(
                 "Error",
@@ -163,6 +167,7 @@ def create_app(normal_delay=3.0):
             settlement_status = "SUCCESS"
             settlement_biller_reference = biller_reference
             settlement_paid_at = paid_at
+            paid_meters.add(meter)
 
         payments[reference] = (response.status_code, response.body)
         if reference not in settlements and AMOUNT_PATTERN.fullmatch(value):

@@ -332,6 +332,12 @@ AquaCo uses XML requests and responses. Its field names and error codes differ f
 
 AquaCo rejects a payment when the requested amount is greater than the bill amount.
 
+**Implementation note (duplicate bill guard):** A water meter can be paid once.
+Repeating the same `PayLinkReference` returns the original result (idempotent retry);
+a new `PayLinkReference` for an already-paid meter returns HTTP 409
+`WATER_ALREADY_PAID`. This matches ElectroCo's paid-meter behaviour and prevents an
+already-paid bill from being accepted as a second successful payment.
+
 ### 3.2 Inquiry
 
 **Team decision:** Endpoint: `POST /soap/inquiry`
@@ -396,6 +402,7 @@ Successful response:
 | 404 | `WATER_METER_UNKNOWN` | Water meter does not exist |
 | 422 | `WATER_AMOUNT_EXCEEDED` | Payment amount is greater than the bill amount |
 | 409 | `WATER_ACCOUNT_BLOCKED` | Water account cannot accept payment |
+| 409 | `WATER_ALREADY_PAID` | Water bill was already paid |
 | 503 | `WATER_SYSTEM_ERROR` | AquaCo system error |
 
 Example refusal response:
