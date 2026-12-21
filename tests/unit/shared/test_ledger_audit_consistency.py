@@ -122,11 +122,13 @@ def flow_env():
             session,
             phone_number="01000000020",
             display_name="Audit Customer",
+            password="CorrectHorse1!",
         )
         agent, _agent_wallet = register_agent(
             session,
             phone_number="01000000021",
             display_name="Audit Agent",
+            password="CorrectHorse1!",
             terminal_code="AUDIT-1",
             shop_name="Audit Shop",
             shop_address="1 Audit Street",

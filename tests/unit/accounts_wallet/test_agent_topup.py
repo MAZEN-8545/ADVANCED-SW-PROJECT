@@ -82,20 +82,22 @@ def _fund(session, wallet, amount: str) -> None:
     session.flush()
 
 
-def _setup(testing_session, auth, *, agent_funds: str = "1000.00", customer_phone="01400000001"):
+def _setup(testing_session, auth, *, agent_funds: str = "1000.00", customer_phone="01200000001"):
     with testing_session() as session:
         agent, agent_wallet = register_agent(
             session,
-            phone_number="01400000099",
+            phone_number="01200000099",
             display_name="Cash Agent",
             terminal_code=f"AG-{uuid4().hex[:8]}",
             shop_name="Cash Shop",
             shop_address="1 Market Street",
+            password="CorrectHorse1!",
         )
         customer, customer_wallet = register_customer(
             session,
             phone_number=customer_phone,
             display_name="Cash Customer",
+            password="CorrectHorse1!",
         )
         _fund(session, agent_wallet, agent_funds)
         session.commit()
@@ -119,7 +121,7 @@ def _headers(token: str = "agent-token", key: str | None = "agent-idem-1"):
     return headers
 
 
-def _payload(customer_phone: str = "01400000001", amount: str = "300.00"):
+def _payload(customer_phone: str = "01200000001", amount: str = "300.00"):
     return {"customer_phone_number": customer_phone, "amount": amount}
 
 
@@ -248,7 +250,7 @@ def test_unknown_customer_phone_returns_404(api_env):
     client, testing_session, auth = api_env
     _setup(testing_session, auth)
 
-    response = _post(client, _payload(customer_phone="01400009999"), key="unknown-customer")
+    response = _post(client, _payload(customer_phone="01200009999"), key="unknown-customer")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "customer account not found"}
@@ -259,7 +261,7 @@ def test_customer_phone_pointing_to_an_agent_is_not_a_valid_target(api_env):
     client, testing_session, auth = api_env
     _setup(testing_session, auth)
 
-    response = _post(client, _payload(customer_phone="01400000099"), key="agent-target")
+    response = _post(client, _payload(customer_phone="01200000099"), key="agent-target")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "customer account not found"}
@@ -383,7 +385,7 @@ def test_agent_top_up_requires_authentication(api_env):
         _payload(amount="-1.00"),
         _payload(amount="1.001"),
         {"amount": "10.00"},
-        {"customer_phone_number": "01400000001"},
+        {"customer_phone_number": "01200000001"},
         {**_payload(), "unexpected": "field"},
     ],
     ids=["zero", "negative", "three-decimals", "missing-phone", "missing-amount", "extra-field"],

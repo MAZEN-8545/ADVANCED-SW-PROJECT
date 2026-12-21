@@ -29,6 +29,7 @@ def _seed_customer(db_session, phone: str = "01200000201"):
         db_session,
         phone_number=phone,
         display_name="Blocking Customer",
+        password="CorrectHorse1!",
     )
     db_session.flush()
     return account

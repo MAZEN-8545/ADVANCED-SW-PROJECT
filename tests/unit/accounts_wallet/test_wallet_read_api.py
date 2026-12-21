@@ -55,7 +55,12 @@ def api_env():
 
 
 def _register(session, phone: str, name: str):
-    return register_customer(session, phone_number=phone, display_name=name)
+    return register_customer(
+        session,
+        phone_number=phone,
+        display_name=name,
+        password="CorrectHorse1!",
+    )
 
 
 def _authenticate(auth, token: str, account_id, role: str = "customer") -> str:

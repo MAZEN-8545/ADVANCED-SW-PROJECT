@@ -88,6 +88,7 @@ def _seed_customer(
             session,
             phone_number=phone,
             display_name="Concurrency Customer",
+            password="CorrectHorse1!",
         )
         if verification_level is not None:
             customer.verification_level = verification_level
@@ -305,13 +306,23 @@ def test_concurrent_duplicate_customer_registration_keeps_loser_session_usable(
     event.listen(Session, "before_flush", before_flush)
     try:
         with sessions() as winner:
-            register_customer(winner, phone_number=phone, display_name="Winner")
+            register_customer(
+                winner,
+                phone_number=phone,
+                display_name="Winner",
+                password="CorrectHorse1!",
+            )
 
             def loser_attempt():
                 with sessions() as loser:
                     loser.info["race_loser"] = True
                     try:
-                        register_customer(loser, phone_number=phone, display_name="Loser")
+                        register_customer(
+                            loser,
+                            phone_number=phone,
+                            display_name="Loser",
+                            password="CorrectHorse1!",
+                        )
                     except PhoneAlreadyRegisteredError:
                         phone_count = loser.scalar(
                             select(func.count())
@@ -322,6 +333,7 @@ def test_concurrent_duplicate_customer_registration_keeps_loser_session_usable(
                             loser,
                             phone_number="01000000806",
                             display_name="Replacement",
+                            password="CorrectHorse1!",
                         )
                         loser.commit()
                         return ("duplicate-recovered", phone_count, replacement.phone_number)
@@ -351,6 +363,7 @@ def test_concurrent_duplicate_customer_registration_keeps_loser_session_usable(
 def _agent_kwargs(phone_number: str, terminal_code: str) -> dict[str, str]:
     return {
         "phone_number": phone_number,
+        "password": "CorrectHorse1!",
         "display_name": "Concurrency Agent",
         "terminal_code": terminal_code,
         "shop_name": "Concurrency Shop",

@@ -1,0 +1,258 @@
+import { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowDownToLine,
+  Banknote,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
+  Wallet,
+} from 'lucide-react';
+import { EmptyState, LoadError, TableSkeleton } from '@/components/common/States';
+import { PageHeader } from '@/components/common/PageHeader';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
+import { CardTopUpForm } from '@/features/wallet/CardTopUpForm';
+import { TransactionList } from '@/features/wallet/TransactionList';
+import { useDocumentTitle } from '@/hooks/useDocumentTitle';
+import { normalizeApiError } from '@/lib/apiError';
+import { formatMoney } from '@/lib/money';
+import { useQueryKeys } from '@/lib/portalQuery';
+import { agentWalletService } from '@/services/agent';
+import { agentPaths } from '@/routes/paths';
+
+const PAGE_SIZE = 10;
+
+export function AgentWalletPage() {
+  useDocumentTitle('Agent wallet');
+  const [offset, setOffset] = useState(0);
+  const queryKeys = useQueryKeys();
+
+  const balanceQuery = useQuery({
+    queryKey: queryKeys.walletBalance,
+    queryFn: agentWalletService.getBalance,
+  });
+  const transactionsQuery = useQuery({
+    queryKey: queryKeys.walletTransactions(PAGE_SIZE, offset),
+    queryFn: () => agentWalletService.getTransactions(PAGE_SIZE, offset),
+  });
+
+  const balance = balanceQuery.data;
+  const pageData = transactionsQuery.data;
+  const total = pageData?.total ?? 0;
+  const from = total === 0 ? 0 : offset + 1;
+  const to = pageData ? Math.min(offset + pageData.items.length, total) : 0;
+
+  const refresh = () => {
+    void balanceQuery.refetch();
+    void transactionsQuery.refetch();
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Agent wallet"
+        description="Your agent wallet funds customer cash top-ups and bill payments. Commission is credited here on completed payments."
+        actions={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={refresh}
+              disabled={balanceQuery.isFetching || transactionsQuery.isFetching}
+            >
+              <RefreshCw
+                className={
+                  balanceQuery.isFetching || transactionsQuery.isFetching ? 'animate-spin' : undefined
+                }
+              />
+              Refresh
+            </Button>
+            <Button asChild size="sm">
+              <Link to={agentPaths.topUpCash}>
+                <Banknote />
+                Cash top-up
+              </Link>
+            </Button>
+          </>
+        }
+      />
+
+      <section aria-label="Wallet balances" className="grid gap-4 md:grid-cols-3">
+        <Card className="relative overflow-hidden border-emerald-900/20 bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 text-white">
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-emerald-100/80">Available balance</p>
+              <span className="flex size-9 items-center justify-center rounded-lg bg-white/10">
+                <Wallet className="size-4 text-emerald-300" aria-hidden="true" />
+              </span>
+            </div>
+            {balanceQuery.isPending ? (
+              <Skeleton className="mt-4 h-9 w-44 bg-white/10" />
+            ) : balanceQuery.isError ? (
+              <p className="mt-4 text-sm text-rose-300">Balance unavailable</p>
+            ) : (
+              <p className="mt-3 text-3xl font-bold tracking-tight tabular-nums">
+                {formatMoney(balance?.available, balance?.currency)}
+              </p>
+            )}
+            <p className="mt-2 text-xs text-emerald-100/70">
+              Ready for customer cash top-ups and bill payments.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Held balance</p>
+              <span className="flex size-9 items-center justify-center rounded-lg bg-amber-50 text-amber-700">
+                <ArrowDownToLine className="size-4" aria-hidden="true" />
+              </span>
+            </div>
+            {balanceQuery.isPending ? (
+              <Skeleton className="mt-4 h-9 w-36" />
+            ) : balanceQuery.isError ? (
+              <p className="mt-4 text-sm text-destructive">Balance unavailable</p>
+            ) : (
+              <p className="mt-3 text-3xl font-bold tracking-tight text-amber-800 tabular-nums">
+                {formatMoney(balance?.held, balance?.currency)}
+              </p>
+            )}
+            <p className="mt-2 text-xs text-muted-foreground">
+              Reserved while agent payments await confirmation.
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-6">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-medium text-muted-foreground">Wallet currency</p>
+              <span className="flex size-9 items-center justify-center rounded-lg bg-sky-50 text-sky-700">
+                <Banknote className="size-4" aria-hidden="true" />
+              </span>
+            </div>
+            {balanceQuery.isPending ? (
+              <Skeleton className="mt-4 h-9 w-24" />
+            ) : (
+              <p className="mt-3 text-3xl font-bold tracking-tight">{balance?.currency ?? '—'}</p>
+            )}
+            <p className="mt-2 text-xs text-muted-foreground">
+              All balances are ledger-derived decimal amounts.
+            </p>
+          </CardContent>
+        </Card>
+      </section>
+
+      {balanceQuery.isError ? (
+        <LoadError
+          title="Could not load your balance"
+          message={normalizeApiError(balanceQuery.error).message}
+          onRetry={() => void balanceQuery.refetch()}
+        />
+      ) : null}
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+        <Card>
+          <CardHeader className="flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-1.5">
+              <CardTitle>Transaction history</CardTitle>
+              <CardDescription>
+                {pageData
+                  ? total === 0
+                    ? 'No transactions yet.'
+                    : `Showing ${from}–${to} of ${total} entries.`
+                  : 'Ledger entries for your agent wallet, newest first.'}
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {transactionsQuery.isPending ? (
+              <TableSkeleton rows={5} columns={4} />
+            ) : transactionsQuery.isError ? (
+              <LoadError
+                message={normalizeApiError(transactionsQuery.error).message}
+                onRetry={() => void transactionsQuery.refetch()}
+              />
+            ) : (pageData?.items ?? []).length === 0 ? (
+              <EmptyState
+                icon={ArrowDownToLine}
+                title={offset > 0 ? 'No transactions on this page' : 'No wallet transactions yet'}
+                description={
+                  offset > 0
+                    ? 'You have reached the end of your wallet history.'
+                    : 'Fund your wallet with a card top-up to create your first ledger entry.'
+                }
+              />
+            ) : (
+              <TransactionList
+                entries={pageData?.items ?? []}
+                currency={balance?.currency ?? 'EGP'}
+                variant="full"
+              />
+            )}
+
+            {total > PAGE_SIZE ? (
+              <div className="mt-5 flex items-center justify-between gap-3 border-t border-border/70 pt-4">
+                <p className="text-xs text-muted-foreground">
+                  Page {Math.floor(offset / PAGE_SIZE) + 1}
+                </p>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={offset === 0}
+                    onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                  >
+                    <ChevronLeft className="rtl:rotate-180" />
+                    Previous
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={offset + PAGE_SIZE >= total}
+                    onClick={() => setOffset(offset + PAGE_SIZE)}
+                  >
+                    Next
+                    <ChevronRight className="rtl:rotate-180" />
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+
+        <div className="space-y-5">
+          <CardTopUpForm
+            currency={balance?.currency ?? 'EGP'}
+            cardTopUp={agentWalletService.cardTopUp}
+          />
+          <Card className="border-dashed">
+            <CardContent className="p-4 text-xs leading-relaxed text-muted-foreground">
+              Customers can also top up in cash at your shop. Use{' '}
+              <Link
+                to={agentPaths.topUpCash}
+                className="font-semibold text-primary underline-offset-4 hover:underline"
+              >
+                Cash top-up
+              </Link>{' '}
+              to debit your agent wallet and credit the customer&apos;s wallet in one transaction.
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  );
+}

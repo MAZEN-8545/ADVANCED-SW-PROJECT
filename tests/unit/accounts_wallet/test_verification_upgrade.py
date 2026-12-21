@@ -49,6 +49,7 @@ def _seed_customer(session, phone="01000000301"):
         session,
         phone_number=phone,
         display_name="Verify Customer",
+        password="CorrectHorse1!",
     )
     session.flush()
     return customer
@@ -237,6 +238,7 @@ def test_agent_account_cannot_be_upgraded_through_customer_flow(db_session):
         terminal_code="AG-US02",
         shop_name="Shop",
         shop_address="1 Market Street",
+        password="CorrectHorse1!",
     )
 
     with pytest.raises(WalletError, match="only customers"):

@@ -12,6 +12,19 @@ if TYPE_CHECKING:
     from app.payment_processing.contracts import PayableService
 
 
+@dataclass(frozen=True)
+class BillerInquiry:
+    """Validated inquiry details returned by an adapter.
+
+    ``amount`` is always present. ``customer_name`` and ``currency`` are optional
+    because not every biller (or customer-defined top-up service) returns them.
+    """
+
+    amount: Decimal
+    customer_name: str | None = None
+    currency: str | None = None
+
+
 class BillerStatus(StrEnum):
     """Standard result status returned by a biller."""
 
@@ -78,7 +91,7 @@ class BillerAdapter(ABC):
             return _unknown_result(request.payment_ref, "invalid adapter result")
         return result
 
-    async def inquire(self, service: PayableService) -> Decimal | BillerResult:
+    async def inquire(self, service: PayableService) -> BillerInquiry | Decimal | BillerResult:
         """Inquire a bill amount; timeouts and adapter errors become UNKNOWN."""
         try:
             result = await asyncio.wait_for(self._inquire(service), timeout=self.timeout_s)
@@ -89,12 +102,12 @@ class BillerAdapter(ABC):
             logging.exception("Unexpected adapter error: service_id=%s", service.service_id)
             return _unknown_result(service.service_id, "unexpected adapter error")
 
-        if isinstance(result, Decimal | BillerResult):
+        if isinstance(result, Decimal | BillerInquiry | BillerResult):
             return result
         logging.error("Invalid adapter inquiry result: service_id=%s", service.service_id)
         return _unknown_result(service.service_id, "invalid adapter result")
 
-    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+    async def _inquire(self, service: PayableService) -> BillerInquiry | Decimal | BillerResult:
         """Default inquiry: explicitly unsupported, never raising."""
         return BillerResult(
             payment_ref=service.service_id,

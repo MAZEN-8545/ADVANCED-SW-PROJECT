@@ -24,6 +24,7 @@ def _wallet(db_session, phone: str):
         db_session,
         phone_number=phone,
         display_name=f"Top Up {phone}",
+        password="CorrectHorse1!",
     )
     return account, wallet
 

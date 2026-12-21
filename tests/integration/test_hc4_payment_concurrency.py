@@ -274,7 +274,11 @@ async def test_hc4_two_simultaneous_payments_from_one_wallet_never_overdraw(hc4_
     async with _client(env) as client:
         registered = await client.post(
             "/accounts/customers",
-            json={"phone_number": "01000000777", "display_name": "HC4 Customer"},
+            json={
+                "phone_number": "01000000777",
+                "password": "CorrectHorse1!",
+                "display_name": "HC4 Customer",
+            },
         )
         assert registered.status_code == 201, registered.text
         customer_id = UUID(registered.json()["id"])
@@ -482,7 +486,11 @@ async def test_hc4_real_fraud_and_fees_adapters_never_overdraw(hc4_real_adapters
     async with _client(env) as client:
         registered = await client.post(
             "/accounts/customers",
-            json={"phone_number": "01000000778", "display_name": "HC4 Real Adapters"},
+            json={
+                "phone_number": "01000000778",
+                "password": "CorrectHorse1!",
+                "display_name": "HC4 Real Adapters",
+            },
         )
         assert registered.status_code == 201, registered.text
         customer_id = UUID(registered.json()["id"])

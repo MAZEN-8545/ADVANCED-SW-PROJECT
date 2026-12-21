@@ -35,6 +35,7 @@ def test_hold_rejects_non_finite_amount(db_session, amount):
         db_session,
         phone_number="01000000010",
         display_name="Non Finite Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("100.00"))
     service = WalletService(db_session)
@@ -52,6 +53,7 @@ def test_hold_accepts_positive_amount(db_session):
         db_session,
         phone_number="01000000011",
         display_name="Positive Amount Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("100.00"))
     service = WalletService(db_session)
@@ -69,6 +71,7 @@ def test_hold_rejects_non_positive_amount(db_session, amount):
         db_session,
         phone_number="01000000012",
         display_name="Non Positive Amount Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("100.00"))
     service = WalletService(db_session)
@@ -85,6 +88,7 @@ def test_database_rejects_non_positive_funds_hold_amount(db_session, amount):
         db_session,
         phone_number="01000000013",
         display_name="Database Constraint Customer",
+        password="CorrectHorse1!",
     )
 
     db_session.add(

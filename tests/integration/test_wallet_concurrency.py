@@ -73,6 +73,7 @@ def wallet_postgres_env():
                 session,
                 phone_number="01000000999",
                 display_name="HC4 Test Customer",
+                password="CorrectHorse1!",
             )
 
             wallet_id = wallet.id
@@ -326,11 +327,13 @@ def test_concurrent_agent_top_ups_cannot_overdraw_the_agent(wallet_postgres_env)
             terminal_code="PG-AGENT",
             shop_name="PG Shop",
             shop_address="PG Address",
+            password="CorrectHorse1!",
         )
         customer, _ = register_customer(
             session,
             phone_number="01000000997",
             display_name="PG Customer",
+            password="CorrectHorse1!",
         )
         session.add(
             LedgerEntry(

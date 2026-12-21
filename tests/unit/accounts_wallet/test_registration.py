@@ -17,6 +17,7 @@ def test_register_customer_creates_one_empty_basic_egp_wallet(db_session):
         db_session,
         phone_number="01000000001",
         display_name="Mona Hassan",
+        password="CorrectHorse1!",
     )
 
     assert account.kind is AccountKind.CUSTOMER
@@ -33,6 +34,7 @@ def test_register_customer_rejects_duplicate_phone_without_creating_second_accou
         db_session,
         phone_number="01000000001",
         display_name="Mona Hassan",
+        password="CorrectHorse1!",
     )
 
     with pytest.raises(WalletError, match="phone already registered"):
@@ -40,6 +42,7 @@ def test_register_customer_rejects_duplicate_phone_without_creating_second_accou
             db_session,
             phone_number="01000000001",
             display_name="Mona Again",
+            password="CorrectHorse1!",
         )
 
     assert db_session.scalar(select(func.count()).select_from(Account)) == 1
@@ -51,6 +54,7 @@ def test_concurrent_duplicate_is_translated_and_session_stays_usable(db_session,
         db_session,
         phone_number="01000000001",
         display_name="Mona Hassan",
+        password="CorrectHorse1!",
     )
     original_scalar = db_session.scalar
     checks = 0
@@ -69,6 +73,7 @@ def test_concurrent_duplicate_is_translated_and_session_stays_usable(db_session,
             db_session,
             phone_number="01000000001",
             display_name="Mona Again",
+            password="CorrectHorse1!",
         )
 
     assert checks == 2
@@ -79,6 +84,7 @@ def test_concurrent_duplicate_is_translated_and_session_stays_usable(db_session,
         db_session,
         phone_number="01000000002",
         display_name="After Duplicate",
+        password="CorrectHorse1!",
     )
     assert account.phone_number == "01000000002"
     assert wallet.account_id == account.id
@@ -89,6 +95,7 @@ def test_registration_does_not_commit_caller_session(db_session):
         db_session,
         phone_number="01000000003",
         display_name="Transaction Neutral",
+        password="CorrectHorse1!",
     )
 
     assert db_session.in_transaction()

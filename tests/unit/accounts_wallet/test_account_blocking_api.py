@@ -62,6 +62,7 @@ def _seed_customer(testing_session, phone: str = "01000000501"):
             session,
             phone_number=phone,
             display_name="Blocking API Customer",
+            password="CorrectHorse1!",
         )
         session.commit()
         return customer.id

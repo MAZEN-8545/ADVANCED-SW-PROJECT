@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.biller_integration import factory
-from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.biller_integration.base import BillerInquiry, BillerRequest, BillerResult, BillerStatus
 from app.biller_integration.callbacks import (
     CALLBACK_SIGNATURE_HEADER,
     verify_callback_signature,
@@ -59,6 +59,10 @@ class BillerGateway:
 
     def _environment(self) -> Mapping[str, str]:
         return self.environ if self.environ is not None else os.environ
+
+    def supports_biller(self, biller_code: str) -> bool:
+        """Report whether an integration adapter exists for this biller code."""
+        return factory.is_biller_supported(biller_code)
 
     @staticmethod
     def _case_get(mapping: object, key: str) -> Any:
@@ -153,7 +157,7 @@ class BillerGateway:
                 return secret
         return None
 
-    async def inquire(self, service: PayableService) -> Decimal:
+    async def inquire(self, service: PayableService) -> BillerInquiry | Decimal:
         """Dispatch inquiry for the service's biller."""
         adapter = self._adapter(service.biller_code)
         result = await adapter.inquire(service)

@@ -22,8 +22,12 @@ from app.accounts_wallet.models import (
     TopUpStatus,
     VerificationLevel,
 )
+from app.shared.validators import EgyptianMobile
 
-PhoneNumber = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)]
+# Egyptian mobile numbers: exactly 11 digits with a 010, 011, 012 or 015 prefix.
+PhoneNumber = EgyptianMobile
+# Self-service password rules: required, 8-128 characters, never trimmed or normalized.
+Password = Annotated[str, StringConstraints(min_length=8, max_length=128)]
 DisplayName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 EmailAddress = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)
@@ -34,6 +38,7 @@ class CustomerCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     phone_number: PhoneNumber
+    password: Password
     display_name: DisplayName
     email: EmailAddress | None = None
 
@@ -42,6 +47,7 @@ class AgentCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     phone_number: PhoneNumber
+    password: Password
     display_name: DisplayName
     email: EmailAddress | None = None
     terminal_code: Annotated[

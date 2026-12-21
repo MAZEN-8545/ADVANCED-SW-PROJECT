@@ -100,17 +100,45 @@ Demo request:
 ```sh
 curl -s -X POST localhost:8000/accounts/customers \
   -H 'Content-Type: application/json' \
-  -d '{"phone_number":"01000000001","display_name":"Demo"}'
+  -d '{"phone_number":"01000000001","password":"CorrectHorse1!","display_name":"Demo"}'
 curl -s -X POST localhost:8000/auth/token \
   -H 'Content-Type: application/json' \
-  -d '{"phone_number":"01000000001"}'
+  -d '{"phone_number":"01000000001","password":"CorrectHorse1!"}'
 ```
 
-Mint a staff/admin token inside the container:
+### Admin Portal provisioning and login
+
+There is no public admin registration and no default/hard-coded admin credential.
+Migration `0017_admin_accounts` creates the separate `admin_accounts` table. After it has
+been applied, provision the first Administrator account inside the running container.
+The password is prompted without echo, or read from a named environment variable so it
+need not appear in shell history:
 
 ```sh
-docker compose exec app python scripts/issue_token.py --role admin
+docker compose exec app python scripts/create_admin.py \
+  --username admin --display-name "Local Admin"
+# Non-interactive:
+docker compose exec -e PAYLINK_ADMIN_PASSWORD='choose-a-strong-password' app \
+  python scripts/create_admin.py --username ops.admin --display-name "Operations Admin" \
+  --role admin --password-env PAYLINK_ADMIN_PASSWORD
+# A support account is confined to the support refund queue:
+docker compose exec -e PAYLINK_ADMIN_PASSWORD='choose-a-strong-password' app \
+  python scripts/create_admin.py --username support --display-name "Support Desk" \
+  --role support --password-env PAYLINK_ADMIN_PASSWORD
 ```
+
+The script only stores a salted PBKDF2-HMAC-SHA256 hash, never prints the password or
+hash, refuses duplicate usernames unless `--update` is explicitly passed, and does not
+apply migrations. Sign in to the Admin Portal frontend at `/admin/login` (for example
+`http://localhost:5173/admin/login` during development) with the provisioned username
+and password; this calls `POST /auth/admin/token`. Support staff are redirected to and
+confined to the refund queue, while Administrators can reach the dashboard, customer,
+agent, payment, read-only refund, catalog, fee/commission, limits/fraud and audit pages.
+Admin sessions use separate browser storage and bearer tokens from customer sessions.
+
+For local development only, `scripts/issue_token.py --role admin|support` can still mint
+a legacy staff token directly from `AUTH_TOKEN_SECRET`; it does not create a persistent
+staff account for the Admin Portal login.
 
 ## 4. Health and smoke checks
 
@@ -149,11 +177,26 @@ docker compose exec app python scripts/issue_token.py --role admin
 
 1. Take a PostgreSQL backup (for example `pg_dump -Fc`) before applying migrations.
 2. Review new files in `migrations/versions/` and the release notes; the current
-   head is revision `0014` (file `0014_broker.py`, which adds the broker inbox table
-   `broker_processed_messages` and the outbox relay columns/index on
-   `payment_notification_outbox`, following `0013_notifications`,
+2. Review new files in `migrations/versions/` and the release notes; the current
+   head is `0017_admin_accounts` (following `0016_inquiry_customer_details`,
+   `0015_account_password_hash`, `0014_broker`, `0013_notifications`,
    `0012_reconciliation`, `0011_fraud_checks`, `0009_platform_account`,
-   `0006_audit_log` and the earlier baseline migrations).
+   `0006_audit_log` and the earlier baseline migrations). Migrations `0014`-`0017`
+   are additive:
+   - `0014_broker` adds the broker inbox table `broker_processed_messages` and the
+     outbox relay columns/index on `payment_notification_outbox`.
+   - `0015_account_password_hash` adds the nullable `accounts.password_hash` column.
+     Pre-existing accounts keep `NULL` password hashes and cannot sign in until an
+     operator provisions their password.
+   - `0016_inquiry_customer_details` adds persisted biller customer name and currency
+     columns on inquiries (the bill amount is already stored on inquiries).
+   - `0017_admin_accounts` creates `admin_accounts` for persistent Admin Portal staff.
+     Provision staff only after this migration has been applied, using
+     `scripts/create_admin.py` (see section 3).
+   These migrations are not applied by runtime application code or provisioning
+   scripts; follow the explicit deployment migration step below (the Compose entrypoint
+   also runs `alembic upgrade head`). Do not start the stack expecting to skip migration
+   review.
 3. Rebuild and recreate the API container (`docker compose up --build -d --wait`).
    The entrypoint applies `alembic upgrade head` before starting uvicorn; if a
    migration fails the container exits and the old container is not replaced.
@@ -209,7 +252,10 @@ uniquely named test queues/exchanges on the configured broker.
 - The Compose setup publishes PostgreSQL, RabbitMQ and mock-biller ports for local
   testing. Remove the mock `ports:` mappings and database/broker host publishing in
   production, and provide a strong secret for `AUTH_TOKEN_SECRET`. The Compose RabbitMQ
-  guest credentials are development-only.
+  guest credentials are development-only. Never deploy with the dev-only secret or
+  hard-code Admin Portal credentials: provision staff with `scripts/create_admin.py`
+  after migrations and protect `admin_accounts` with normal database access controls.
+  Admin Portal staff accounts are separate from customer accounts.
 - SMS, Push and Email all use simulated providers in this phase
   (`SimulatedSmsProvider`, `SimulatedPushProvider`, `SimulatedEmailProvider`) and are
   composed for payment events. See

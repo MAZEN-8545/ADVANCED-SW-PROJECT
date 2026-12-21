@@ -42,6 +42,7 @@ def api_env():
 def _payload(**overrides):
     payload = {
         "phone_number": "01000000101",
+        "password": "CorrectHorse1!",
         "display_name": "Nour Adel",
     }
     payload.update(overrides)
@@ -86,7 +87,7 @@ def test_create_customer_rejects_duplicate_phone_with_409(api_env):
         assert session.scalar(select(func.count()).select_from(Wallet)) == 1
 
 
-def test_create_customer_trims_surrounding_whitespace(api_env):
+def test_create_customer_rejects_whitespace_and_non_digits_in_phone(api_env):
     client, testing_session = api_env
 
     response = client.post(
@@ -94,10 +95,9 @@ def test_create_customer_trims_surrounding_whitespace(api_env):
         json=_payload(phone_number="  01000000102  ", display_name="  Nour Adel  "),
     )
 
-    assert response.status_code == 201
-    body = response.json()
-    assert body["phone_number"] == "01000000102"
-    assert body["display_name"] == "Nour Adel"
+    assert response.status_code == 422
+    with testing_session() as session:
+        assert session.scalar(select(func.count()).select_from(Account)) == 0
 
 
 @pytest.mark.parametrize(
@@ -112,8 +112,26 @@ def test_create_customer_trims_surrounding_whitespace(api_env):
             "unexpected": "field",
         },
         {"phone_number": "0" * 21, "display_name": "Too Long Phone"},
+        {"phone_number": "0100000ABCD", "display_name": "Letters In Phone"},
+        {"phone_number": "0100 000105", "display_name": "Space In Phone"},
+        {"phone_number": "0100+000106", "display_name": "Symbol In Phone"},
+        {k: v for k, v in _payload().items() if k != "password"},
+        _payload(password="short"),
+        _payload(password="x" * 129),
     ],
-    ids=["missing-phone", "empty-phone", "empty-name", "extra-field", "long-phone"],
+    ids=[
+        "missing-phone",
+        "empty-phone",
+        "empty-name",
+        "extra-field",
+        "long-phone",
+        "letters-in-phone",
+        "space-in-phone",
+        "symbol-in-phone",
+        "missing-password",
+        "short-password",
+        "long-password",
+    ],
 )
 def test_create_customer_validates_input(api_env, payload):
     client, testing_session = api_env

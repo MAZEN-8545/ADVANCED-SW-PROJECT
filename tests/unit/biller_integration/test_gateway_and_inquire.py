@@ -10,6 +10,7 @@ from app.biller_integration.adapters.electroco import ElectroCoAdapter
 from app.biller_integration.adapters.topupnet import TopUpNetAdapter
 from app.biller_integration.base import (
     BillerAdapter,
+    BillerInquiry,
     BillerRequest,
     BillerResult,
     BillerStatus,
@@ -64,17 +65,33 @@ async def test_gateway_dispatches_pay_and_inquire(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_electroco_inquire_success_returns_decimal():
+async def test_gateway_inquire_preserves_customer_details(monkeypatch):
+    expected = BillerInquiry(Decimal("123.45"), "Mona Hassan", "EGP")
+
+    class FakeAdapter:
+        async def inquire(self, service):
+            return expected
+
+    monkeypatch.setattr(gateway_module, "get_adapter", lambda *_args: FakeAdapter())
+    gateway = BillerGateway({"billers": {"ELECTROCO": {"base_url": "http://x"}}})
+
+    assert await gateway.inquire(payable()) is expected
+
+
+@pytest.mark.asyncio
+async def test_electroco_inquire_success_returns_customer_details_and_amount():
     app = electroco_main.create_app()
     adapter = ElectroCoAdapter(
         "http://test",
         transport=httpx.ASGITransport(app=app),
     )
 
-    amount = await adapter.inquire(payable())
+    result = await adapter.inquire(payable())
 
-    assert amount == Decimal("350.00")
-    assert isinstance(amount, Decimal)
+    assert isinstance(result, BillerInquiry)
+    assert result.amount == Decimal("350.00")
+    assert result.customer_name == "Test Customer"
+    assert result.currency == "EGP"
 
 
 @pytest.mark.asyncio
@@ -92,17 +109,19 @@ async def test_electroco_inquire_unknown_meter_returns_failed():
 
 
 @pytest.mark.asyncio
-async def test_aquaco_inquire_success_returns_decimal():
+async def test_aquaco_inquire_success_returns_customer_details_and_amount():
     app = aquaco_main.create_app(normal_delay=0)
     adapter = AquaCoAdapter(
         "http://test",
         transport=httpx.ASGITransport(app=app),
     )
 
-    amount = await adapter.inquire(payable("AQUACO", "87654321"))
+    result = await adapter.inquire(payable("AQUACO", "87654321"))
 
-    assert amount == Decimal("240.00")
-    assert isinstance(amount, Decimal)
+    assert isinstance(result, BillerInquiry)
+    assert result.amount == Decimal("240.00")
+    assert result.customer_name == "Test Customer"
+    assert result.currency == "EGP"
 
 
 @pytest.mark.asyncio

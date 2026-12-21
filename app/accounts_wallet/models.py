@@ -111,6 +111,9 @@ class Account(Base):
     kind: Mapped[AccountKind] = mapped_column(_enum(AccountKind, 20))
     display_name: Mapped[str] = mapped_column(String(100))
     phone_number: Mapped[str | None] = mapped_column(String(20), unique=True)
+    # Self-service accounts store only a salted PBKDF2 hash. Nullable so existing
+    # passwordless rows stay readable until an operator provisions a password.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
     email: Mapped[str | None] = mapped_column(String(120))
     status: Mapped[AccountStatus] = mapped_column(
         _enum(AccountStatus, 10), default=AccountStatus.ACTIVE, server_default="ACTIVE"

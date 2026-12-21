@@ -42,6 +42,7 @@ class FakeAuth:
 def _agent_kwargs(**overrides):
     values = {
         "phone_number": "01100000001",
+        "password": "CorrectHorse1!",
         "display_name": "Shop Owner",
         "terminal_code": "AG-0001",
         "shop_name": "El Nasr Market",
@@ -70,7 +71,7 @@ def test_register_agent_trims_shop_details(db_session):
     agent, _ = register_agent(
         db_session,
         **_agent_kwargs(
-            phone_number="  01100000002 ",
+            phone_number="01100000002",
             display_name="  Shop Owner  ",
             terminal_code="  AG-0002  ",
             shop_name="  El Nasr Market  ",
@@ -90,6 +91,7 @@ def test_register_agent_rejects_phone_already_used_by_a_customer(db_session):
         db_session,
         phone_number="01100000003",
         display_name="Existing Customer",
+        password="CorrectHorse1!",
     )
 
     with pytest.raises(PhoneAlreadyRegisteredError, match="phone already registered"):
@@ -183,6 +185,7 @@ def _headers(token: str) -> dict[str, str]:
 def _payload(**overrides):
     values = {
         "phone_number": "01100000101",
+        "password": "CorrectHorse1!",
         "display_name": "Shop Owner",
         "terminal_code": "AG-API-1",
         "shop_name": "El Nasr Market",

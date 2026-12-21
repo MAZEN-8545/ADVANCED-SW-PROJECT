@@ -9,6 +9,7 @@ import httpx
 
 from app.biller_integration.base import (
     BillerAdapter,
+    BillerInquiry,
     BillerRequest,
     BillerResult,
     BillerStatus,
@@ -73,7 +74,7 @@ class ElectroCoAdapter(BillerAdapter):
 
         return int(piasters)
 
-    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+    async def _inquire(self, service: PayableService) -> BillerInquiry | BillerResult:
         """Inquire the ElectroCo bill amount with a JSON GET."""
         async with httpx.AsyncClient(
             timeout=None,
@@ -142,8 +143,8 @@ class ElectroCoAdapter(BillerAdapter):
         self,
         payment_ref: str,
         response: httpx.Response,
-    ) -> Decimal | BillerResult:
-        """Translate an ElectroCo inquiry response into a Decimal or result."""
+    ) -> BillerInquiry | BillerResult:
+        """Translate an ElectroCo inquiry response into inquiry details or a result."""
         try:
             data = response.json()
         except ValueError:
@@ -164,7 +165,21 @@ class ElectroCoAdapter(BillerAdapter):
                 except InvalidOperation:
                     amount = None
                 if amount is not None and amount.is_finite():
-                    return amount
+                    customer_name = data.get("customer_name")
+                    currency = data.get("currency")
+                    return BillerInquiry(
+                        amount=amount,
+                        customer_name=(
+                            customer_name.strip()
+                            if isinstance(customer_name, str) and customer_name.strip()
+                            else None
+                        ),
+                        currency=(
+                            currency.strip().upper()
+                            if isinstance(currency, str) and currency.strip()
+                            else None
+                        ),
+                    )
             return self._unknown(payment_ref, "Invalid ElectroCo inquiry amount.")
 
         error = data.get("error")

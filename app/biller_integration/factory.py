@@ -13,6 +13,11 @@ _REGISTRY: dict[str, type[BillerAdapter]] = {
 }
 
 
+def is_biller_supported(biller_code: str) -> bool:
+    """True when an integration adapter is registered for the biller code."""
+    return biller_code.strip().upper() in _REGISTRY
+
+
 def get_adapter(
     biller_code: str,
     config: Mapping[str, Any],

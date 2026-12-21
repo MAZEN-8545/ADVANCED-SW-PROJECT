@@ -87,6 +87,7 @@ def settlement_env():
                 terminal_code="T-001",
                 shop_name="Shop",
                 shop_address="Street",
+                password="CorrectHorse1!",
             )
             platform_id = platform.id
             agent_id = agent.id

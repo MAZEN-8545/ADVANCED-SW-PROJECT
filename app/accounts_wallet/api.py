@@ -126,6 +126,7 @@ def create_customer(body: CustomerCreate, session: SessionDep):
         session,
         phone_number=body.phone_number,
         display_name=body.display_name,
+        password=body.password,
         email=body.email,
     )
     session.commit()
@@ -138,6 +139,7 @@ def create_agent(body: AgentCreate, _admin: Admin, session: SessionDep):
         session,
         phone_number=body.phone_number,
         display_name=body.display_name,
+        password=body.password,
         email=body.email,
         terminal_code=body.terminal_code,
         shop_name=body.shop_name,
