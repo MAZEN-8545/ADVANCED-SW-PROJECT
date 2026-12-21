@@ -119,9 +119,7 @@ def _provision(sessions, username="local.admin", password=PASSWORD, role=AdminRo
 
 def _login(client, sessions, username="local.admin", password=PASSWORD, role=AdminRole.ADMIN):
     _provision(sessions, username=username, password=password, role=role)
-    response = client.post(
-        "/auth/admin/token", json={"username": username, "password": password}
-    )
+    response = client.post("/auth/admin/token", json={"username": username, "password": password})
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -212,13 +210,10 @@ def _seed_payment(
 def test_no_public_admin_registration_and_admin_password_is_hashed(admin_env):
     client, sessions = admin_env.client, admin_env.sessions
     assert client.post("/auth/admin/register", json={}).status_code == 404
-    assert (
-        client.post(
-            "/accounts/admin",
-            json={"username": "x", "password": PASSWORD, "display_name": "X"},
-        ).status_code
-        in {404, 405}
-    )
+    assert client.post(
+        "/accounts/admin",
+        json={"username": "x", "password": PASSWORD, "display_name": "X"},
+    ).status_code in {404, 405}
 
     account_id = _provision(sessions)
     with sessions() as session:
@@ -240,9 +235,7 @@ def test_admin_login_me_wrong_password_and_role_derivation(admin_env):
     assert wrong.status_code == 401
     assert wrong.json() == {"detail": "invalid credentials"}
 
-    issued = client.post(
-        "/auth/admin/token", json={"username": "DESK.ADMIN", "password": PASSWORD}
-    )
+    issued = client.post("/auth/admin/token", json={"username": "DESK.ADMIN", "password": PASSWORD})
     assert issued.status_code == 200, issued.text
     body = issued.json()
     assert body["role"] == "admin"
@@ -262,9 +255,9 @@ def test_admin_login_me_wrong_password_and_role_derivation(admin_env):
     with sessions() as session:
         account = session.get(AdminAccount, UUID(body["account_id"]))
         assert account.last_login_at is not None
-        assert session.scalar(
-            select(AuditEntry).where(AuditEntry.action == "ADMIN_LOGIN")
-        ) is not None
+        assert (
+            session.scalar(select(AuditEntry).where(AuditEntry.action == "ADMIN_LOGIN")) is not None
+        )
 
 
 def test_customer_and_unauthenticated_callers_cannot_use_admin_portal(admin_env):
@@ -298,9 +291,7 @@ def test_customer_and_unauthenticated_callers_cannot_use_admin_portal(admin_env)
     customer_admin_token = auth.issue(customer_id, "admin")  # not a real signed role
     # A token minted with the wrong role is still rejected by /auth/admin/me because no
     # provisioned admin account exists for that customer id.
-    assert (
-        client.get("/auth/admin/me", headers=_headers(customer_admin_token)).status_code == 404
-    )
+    assert client.get("/auth/admin/me", headers=_headers(customer_admin_token)).status_code == 404
     # Customer credentials cannot be replayed as staff credentials.
     assert (
         client.post(
@@ -346,16 +337,12 @@ def test_support_account_uses_support_routes_but_not_admin_routes(admin_env):
     assert queue.json()["total"] == 1
     admin = _login(client, sessions, username="admin.checker")
     assert (
-        client.get(
-            "/api/support/refunds", headers=_headers(admin["access_token"])
-        ).status_code
+        client.get("/api/support/refunds", headers=_headers(admin["access_token"])).status_code
         == 403
     )
     # Support tokens cannot use the admin-only customer/overview routes either.
     assert (
-        client.get(
-            "/api/admin/customers", headers=_headers(support["access_token"])
-        ).status_code
+        client.get("/api/admin/customers", headers=_headers(support["access_token"])).status_code
         == 403
     )
 
@@ -378,9 +365,7 @@ def test_disabled_admin_cannot_login_and_refresh_rejects_inactive_account(admin_
     with sessions.begin() as session:
         account = session.get(AdminAccount, UUID(issued["account_id"]))
         account.active = False
-    assert (
-        client.post("/auth/refresh", headers=_headers(issued["access_token"])).status_code == 401
-    )
+    assert client.post("/auth/refresh", headers=_headers(issued["access_token"])).status_code == 401
 
 
 def test_admin_overview_matches_database_and_refund_reversals(admin_env):
@@ -558,12 +543,9 @@ def test_admin_customer_agent_payment_refund_audit_and_catalog_management(admin_
     assert item["total"] == "242.50"
     assert item["refund_requested"] is True
     assert item["refund_approved"] is False
-    assert (
-        client.get("/api/admin/payments?search=ELECTROCO&status=Failed", headers=headers).json()[
-            "items"
-        ][0]["reference"]
-        == str(failed_reference)
-    )
+    assert client.get("/api/admin/payments?search=ELECTROCO&status=Failed", headers=headers).json()[
+        "items"
+    ][0]["reference"] == str(failed_reference)
 
     detail = client.get(f"/api/admin/payments/{reference}", headers=headers)
     assert detail.status_code == 200, detail.text
@@ -582,9 +564,7 @@ def test_admin_customer_agent_payment_refund_audit_and_catalog_management(admin_
     audit = client.get("/api/admin/audit?search=ACCOUNT_BLOCKED", headers=headers)
     assert audit.status_code == 200, audit.text
     assert audit.json()["total"] >= 1
-    assert any(
-        entry["action"] == "ACCOUNT_BLOCKED" for entry in audit.json()["items"]
-    )
+    assert any(entry["action"] == "ACCOUNT_BLOCKED" for entry in audit.json()["items"])
 
     catalog = client.get("/api/admin/catalog/billers", headers=headers)
     assert catalog.status_code == 200

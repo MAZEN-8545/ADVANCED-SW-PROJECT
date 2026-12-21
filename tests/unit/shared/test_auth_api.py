@@ -157,9 +157,7 @@ def test_blocked_customer_can_log_in_to_read_but_cannot_top_up(auth_env):
     )
     assert blocked.status_code == 200, blocked.text
 
-    issued = client.post(
-        "/auth/token", json={"phone_number": "01000002005", "password": PASSWORD}
-    )
+    issued = client.post("/auth/token", json={"phone_number": "01000002005", "password": PASSWORD})
 
     assert issued.status_code == 200, issued.text
     token = issued.json()["access_token"]
@@ -401,9 +399,7 @@ def test_agent_login_also_requires_the_registered_password(auth_env):
     wrong = client.post(
         "/auth/token", json={"phone_number": "01100002110", "password": "WrongPassword1!"}
     )
-    correct = client.post(
-        "/auth/token", json={"phone_number": "01100002110", "password": PASSWORD}
-    )
+    correct = client.post("/auth/token", json={"phone_number": "01100002110", "password": PASSWORD})
 
     assert wrong.status_code == 401
     assert correct.status_code == 200

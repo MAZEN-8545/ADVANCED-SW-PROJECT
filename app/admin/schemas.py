@@ -13,9 +13,7 @@ from app.accounts_wallet.models import AccountKind, AccountStatus, VerificationL
 from app.biller_catalog.models import BillerCategory, IntegrationStyle
 from app.payment_processing.state import PaymentStatus
 
-Username = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)
-]
+Username = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 Password = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 

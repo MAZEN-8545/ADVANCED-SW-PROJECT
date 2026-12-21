@@ -28,10 +28,10 @@ from pathlib import Path
 from typing import Any
 
 import gevent
-from locust import HttpUser, User, constant, events, task
 
 # Import requests after Locust has monkey-patched gevent (locust/__init__.py).
 import requests
+from locust import HttpUser, User, constant, events, task
 from requests.adapters import HTTPAdapter
 
 ROOT = Path(__file__).resolve().parent
@@ -186,8 +186,8 @@ def _execute_flow(
     locust_client: Any = None,
 ) -> None:
     """Execute one inquiry -> payment flow and write its JSONL record."""
-    index, payer_index, payment_index, meter_number, payment_key, scheduled_epoch = (
-        _flow_identity(local_index)
+    index, payer_index, payment_index, meter_number, payment_key, scheduled_epoch = _flow_identity(
+        local_index
     )
     payer = PAYERS[payer_index]
     auth_headers = {"Authorization": f"Bearer {payer['token']}"}
@@ -227,9 +227,7 @@ def _execute_flow(
             ) as response:
                 inquiry_response = response
                 record["inquiry_ended_epoch"] = time.time()
-                record["inquiry_duration_ms"] = (
-                    time.monotonic() - inquiry_started_mono
-                ) * 1000.0
+                record["inquiry_duration_ms"] = (time.monotonic() - inquiry_started_mono) * 1000.0
                 record["inquiry_http_status"] = response.status_code
                 if response.status_code == 0:
                     error = getattr(response, "error", None)
@@ -258,9 +256,7 @@ def _execute_flow(
             record["inquiry_error"] = f"exception: {error!r}"
             if record["inquiry_ended_epoch"] is None:
                 record["inquiry_ended_epoch"] = time.time()
-                record["inquiry_duration_ms"] = (
-                    time.monotonic() - inquiry_started_mono
-                ) * 1000.0
+                record["inquiry_duration_ms"] = (time.monotonic() - inquiry_started_mono) * 1000.0
             inquiry_body = None
     else:
         assert session is not None
@@ -273,14 +269,10 @@ def _execute_flow(
             )
             inquiry_response = response
             record["inquiry_ended_epoch"] = time.time()
-            record["inquiry_duration_ms"] = (
-                time.monotonic() - inquiry_started_mono
-            ) * 1000.0
+            record["inquiry_duration_ms"] = (time.monotonic() - inquiry_started_mono) * 1000.0
             record["inquiry_http_status"] = response.status_code
             if response.status_code != 201:
-                record["inquiry_error"] = (
-                    f"http {response.status_code}: {_snippet(response.text)}"
-                )
+                record["inquiry_error"] = f"http {response.status_code}: {_snippet(response.text)}"
                 if response.status_code >= 400:
                     inquiry_exception = RuntimeError(f"HTTP {response.status_code}")
             else:
@@ -296,17 +288,13 @@ def _execute_flow(
             record["inquiry_error"] = f"transport: {error!r}"
             if record["inquiry_ended_epoch"] is None:
                 record["inquiry_ended_epoch"] = time.time()
-                record["inquiry_duration_ms"] = (
-                    time.monotonic() - inquiry_started_mono
-                ) * 1000.0
+                record["inquiry_duration_ms"] = (time.monotonic() - inquiry_started_mono) * 1000.0
         except Exception as error:
             inquiry_exception = error
             record["inquiry_error"] = f"json: {error!r}"
             if record["inquiry_ended_epoch"] is None:
                 record["inquiry_ended_epoch"] = time.time()
-                record["inquiry_duration_ms"] = (
-                    time.monotonic() - inquiry_started_mono
-                ) * 1000.0
+                record["inquiry_duration_ms"] = (time.monotonic() - inquiry_started_mono) * 1000.0
         if session is not None:
             pass  # session is shared; do not close it per flow
         _fire_event(
@@ -330,9 +318,8 @@ def _execute_flow(
             url=inquiry_url,
             start_epoch=inquiry_start_epoch,
             duration_ms=record["inquiry_duration_ms"] or 0.0,
-            exception=inquiry_exception or RuntimeError(
-                record["inquiry_error"] or "inquiry failed"
-            ),
+            exception=inquiry_exception
+            or RuntimeError(record["inquiry_error"] or "inquiry failed"),
         )
 
     if inquiry_body is not None and record["inquiry_reference"] is not None:
@@ -402,9 +389,7 @@ def _execute_flow(
                 )
                 payment_response = response
                 record["payment_ended_epoch"] = time.time()
-                record["payment_duration_ms"] = (
-                    time.monotonic() - payment_started_mono
-                ) * 1000.0
+                record["payment_duration_ms"] = (time.monotonic() - payment_started_mono) * 1000.0
                 record["payment_http_status"] = response.status_code
                 if response.status_code != 200:
                     record["payment_error"] = (

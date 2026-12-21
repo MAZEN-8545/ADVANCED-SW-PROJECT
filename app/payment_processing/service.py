@@ -254,7 +254,12 @@ class PaymentService:
             inquiry_details = await self._inquire_bill(service)
             amount = inquiry_details.amount
         return await run_in_threadpool(
-            self._save_inquiry, payer, service, fields, amount, inquiry_details.customer_name,
+            self._save_inquiry,
+            payer,
+            service,
+            fields,
+            amount,
+            inquiry_details.customer_name,
             inquiry_details.currency,
         )
 

@@ -71,9 +71,7 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def test_create_admin_script_defaults_to_admin_account_with_agents_access(
-    admin_env, monkeypatch
-):
+def test_create_admin_script_defaults_to_admin_account_with_agents_access(admin_env, monkeypatch):
     monkeypatch.setattr(create_admin, "SessionLocal", admin_env.sessions)
     monkeypatch.setenv("TEST_ADMIN_PASSWORD", PASSWORD)
 
@@ -119,9 +117,7 @@ def test_create_admin_script_defaults_to_admin_account_with_agents_access(
     assert support_queue.json() == {"detail": "support role required"}
 
 
-def test_support_account_remains_restricted_to_support_refund_queue(
-    admin_env, monkeypatch
-):
+def test_support_account_remains_restricted_to_support_refund_queue(admin_env, monkeypatch):
     monkeypatch.setattr(create_admin, "SessionLocal", admin_env.sessions)
     monkeypatch.setenv("TEST_SUPPORT_PASSWORD", PASSWORD)
 

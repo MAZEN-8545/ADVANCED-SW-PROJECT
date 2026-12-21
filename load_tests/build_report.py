@@ -226,9 +226,7 @@ def parse_settlement_csv(text: str | None) -> dict[str, Any]:
     }
 
 
-def load_db_metrics(
-    manifest: dict[str, Any], args: argparse.Namespace
-) -> dict[str, Any]:
+def load_db_metrics(manifest: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     run_id = manifest["run_id"]
     if not re.fullmatch(r"[A-Za-z0-9-]+", run_id):
         raise ValueError(f"unsafe run_id for SQL filtering: {run_id!r}")
@@ -406,16 +404,10 @@ def collect_log_metrics(results_dir: Path) -> dict[str, Any]:
             db_log,
             r"(^|\s)(ERROR|FATAL|PANIC):|deadlock detected|too many connections",
         ),
-        "electroco_tracebacks": count_regex(
-            electroco_log, r"Traceback \(most recent call last\)"
-        ),
+        "electroco_tracebacks": count_regex(electroco_log, r"Traceback \(most recent call last\)"),
         "aquaco_tracebacks": count_regex(aquaco_log, r"Traceback \(most recent call last\)"),
-        "topupnet_tracebacks": count_regex(
-            topupnet_log, r"Traceback \(most recent call last\)"
-        ),
-        "locust_warnings_or_errors": count_error_lines(
-            locust_log, r"\b(WARNING|ERROR)\b"
-        ),
+        "topupnet_tracebacks": count_regex(topupnet_log, r"Traceback \(most recent call last\)"),
+        "locust_warnings_or_errors": count_error_lines(locust_log, r"\b(WARNING|ERROR)\b"),
     }
 
 
@@ -439,10 +431,16 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add("- Target: **100 payment flows/s for 60 s** (6,000 payment attempts / confirmations)")
     add(f"- Isolated API: `{manifest['base_url']}`")
     add(f"- Isolated ElectroCo mock: `{manifest['electroco_url']}`")
-    add(f"- Service: `{manifest['service_id']}` (bill `{manifest['bill_amount']}` EGP + fee `{manifest['fee_amount']}` EGP = `{manifest['total_per_payment']}` EGP)")
+    add(
+        f"- Service: `{manifest['service_id']}` (bill `{manifest['bill_amount']}` EGP + fee `{manifest['fee_amount']}` EGP = `{manifest['total_per_payment']}` EGP)"
+    )
     mode = str(schedule.get("mode", "closed-loop"))
-    add(f"- Result: **100 payment requests/s sustained for 60 s: {fmt(verdict['throughput_target_met'])}**; NFR-2 thresholds met: {fmt(verdict['nfr2_thresholds_met'])}")
-    add(f"- Measured payment attempts: **{fmt(client['payment_attempts'])}** (target 6,000); DB Completed: **{fmt(db.get('completed', 0))}** (target 6,000)")
+    add(
+        f"- Result: **100 payment requests/s sustained for 60 s: {fmt(verdict['throughput_target_met'])}**; NFR-2 thresholds met: {fmt(verdict['nfr2_thresholds_met'])}"
+    )
+    add(
+        f"- Measured payment attempts: **{fmt(client['payment_attempts'])}** (target 6,000); DB Completed: **{fmt(db.get('completed', 0))}** (target 6,000)"
+    )
     add("")
 
     add("## Environment and method")
@@ -455,8 +453,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
         f"`{manifest['electroco_url']}`. The normal development stack/database on "
         "ports 8000/5432/9001-9003 was not touched."
     )
-    add("- Fresh mocks started with empty in-memory state. No mock reset endpoints (`/control/reset`, `/control/reset_state`) were called. ElectroCo meters were added with `POST /control/meters`.")
-    add(f"- Data prepared: {manifest['payers_count']:,} payers × {manifest['payments_per_payer']} payments = {manifest['total_payments']:,}; {manifest['total_payments']:,} unique meters `{manifest['meter_start']:08d}`–`{manifest['meter_end']:08d}`; each wallet funded with `{manifest['top_up_amount']}` EGP; admin fee rule `{manifest['service_id']}` = fixed `{manifest['fee_amount']}` EGP.")
+    add(
+        "- Fresh mocks started with empty in-memory state. No mock reset endpoints (`/control/reset`, `/control/reset_state`) were called. ElectroCo meters were added with `POST /control/meters`."
+    )
+    add(
+        f"- Data prepared: {manifest['payers_count']:,} payers × {manifest['payments_per_payer']} payments = {manifest['total_payments']:,}; {manifest['total_payments']:,} unique meters `{manifest['meter_start']:08d}`–`{manifest['meter_end']:08d}`; each wallet funded with `{manifest['top_up_amount']}` EGP; admin fee rule `{manifest['service_id']}` = fixed `{manifest['fee_amount']}` EGP."
+    )
     users_cap = schedule.get("users_requested", "n/a")
     if mode == "open-loop":
         add(
@@ -480,7 +482,9 @@ def render_markdown(summary: dict[str, Any]) -> str:
             "`POST /api/payments` (200) with `Authorization: Bearer <customer token>` and a "
             "unique `Idempotency-Key`."
         )
-    add(f"- Client request timeout: connect {fmt(schedule.get('connect_timeout_seconds'))} s, read {fmt(schedule.get('read_timeout_seconds'))} s. Client JSONL records are the source for client-observed outcomes and latency; final payment statuses are checked in PostgreSQL. Inquiries are never counted as payments.")
+    add(
+        f"- Client request timeout: connect {fmt(schedule.get('connect_timeout_seconds'))} s, read {fmt(schedule.get('read_timeout_seconds'))} s. Client JSONL records are the source for client-observed outcomes and latency; final payment statuses are checked in PostgreSQL. Inquiries are never counted as payments."
+    )
     add("")
 
     add("## Throughput and outcomes")
@@ -489,13 +493,25 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add("|---|---:|")
     add(f"| Mode | `{mode}` |")
     add(f"| Scheduled flow slots (target) | {fmt(schedule['total_flows'])} |")
-    add(f"| Flow slots started (scheduler spawned task) | {fmt(client.get('slots_started', client['flows_started']))} |")
-    add(f"| Flow slots not started / dropped | {fmt(client.get('slots_not_started', client['missed_scheduled_slots']))} |")
+    add(
+        f"| Flow slots started (scheduler spawned task) | {fmt(client.get('slots_started', client['flows_started']))} |"
+    )
+    add(
+        f"| Flow slots not started / dropped | {fmt(client.get('slots_not_started', client['missed_scheduled_slots']))} |"
+    )
     add(f"| Flow records written (client outcomes captured) | {fmt(client['flows_started'])} |")
-    add(f"| Spawned flows without record (cancelled at shutdown) | {fmt(client.get('unrecorded_spawned_flows', 0))} |")
-    add(f"| Flow start span (first→last recorded flow start) | {fmt(client.get('flow_start_span_s'))} s |")
-    add(f"| Flow starts / actual start span | {fmt(client.get('flow_starts_per_second_span'), 2)} /s |")
-    add(f"| Recorded flow starts after 60 s window | {fmt(client.get('flow_starts_after_window', 0))} |")
+    add(
+        f"| Spawned flows without record (cancelled at shutdown) | {fmt(client.get('unrecorded_spawned_flows', 0))} |"
+    )
+    add(
+        f"| Flow start span (first→last recorded flow start) | {fmt(client.get('flow_start_span_s'))} s |"
+    )
+    add(
+        f"| Flow starts / actual start span | {fmt(client.get('flow_starts_per_second_span'), 2)} /s |"
+    )
+    add(
+        f"| Recorded flow starts after 60 s window | {fmt(client.get('flow_starts_after_window', 0))} |"
+    )
     add(f"| Inquiry requests submitted | {fmt(client['inquiry_requests'])} |")
     add(f"| Inquiry HTTP 201 (reference returned) | {fmt(client.get('inquiry_http_201', 0))} |")
     add(f"| Inquiry HTTP/transport errors/timeouts | {fmt(client['inquiry_http_errors'])} |")
@@ -503,13 +519,23 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add(f"| Payment HTTP 200 accepted | {fmt(client['payment_http_200'])} |")
     add(f"| Payment HTTP/transport errors/timeouts | {fmt(client['payment_http_errors'])} |")
     add(f"| Payment attempts inside the 60 s window | {fmt(client['attempts_in_window'])} |")
-    add(f"| Payment attempts / 60 s window (inside-window ÷ duration) | {fmt(client.get('attempts_per_second_window'), 2)} /s |")
-    add(f"| Payment attempts ÷ 60 s (normalized, not an actual-span rate) | {fmt(client.get('attempts_per_second_normalized'), 2)} /s |")
-    add(f"| Payment attempts / actual attempt span | {fmt(client.get('attempts_per_second_span'), 2)} /s |")
+    add(
+        f"| Payment attempts / 60 s window (inside-window ÷ duration) | {fmt(client.get('attempts_per_second_window'), 2)} /s |"
+    )
+    add(
+        f"| Payment attempts ÷ 60 s (normalized, not an actual-span rate) | {fmt(client.get('attempts_per_second_normalized'), 2)} /s |"
+    )
+    add(
+        f"| Payment attempts / actual attempt span | {fmt(client.get('attempts_per_second_span'), 2)} /s |"
+    )
     add(f"| First→last payment attempt span | {fmt(client.get('attempt_span_s'))} s |")
     add(f"| DB Completed inside the 60 s window | {fmt(db.get('completed_in_window', 0))} |")
-    add(f"| DB Completed / 60 s window (inside-window ÷ duration) | {fmt(db.get('completed_per_second_window', 0), 2)} /s |")
-    add(f"| DB Completed / actual completion span | {fmt(db.get('completed_per_second_span'), 2)} /s |")
+    add(
+        f"| DB Completed / 60 s window (inside-window ÷ duration) | {fmt(db.get('completed_per_second_window', 0), 2)} /s |"
+    )
+    add(
+        f"| DB Completed / actual completion span | {fmt(db.get('completed_per_second_span'), 2)} /s |"
+    )
     add(f"| First payment row → last DB completion span | {fmt(db.get('completion_span_s'))} s |")
     add(f"| DB final Completed (successful) | {fmt(db.get('completed', 0))} |")
     add(f"| DB final Failed | {fmt(db.get('failed', 0))} |")
@@ -517,27 +543,51 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add(f"| DB final Refunded (failed biller/hold released) | {fmt(db.get('refunded', 0))} |")
     add(f"| DB payments total for this run | {fmt(db.get('total_payments', 0))} |")
     add(f"| Offered/measurement window | {fmt(schedule['duration_seconds'])} s |")
-    add(f"| Client-completed flows (response status Completed) | {fmt(client['client_completed'])} |")
-    add(f"| Attempted-flow error rate (not Completed / flow records) | {fmt(client['attempted_error_rate'] * 100, 3)}% |")
-    add(f"| Payment-attempt error rate (not Completed / payment attempts) | {fmt(client.get('payment_attempt_error_rate', 0) * 100, 3)}% |")
-    add(f"| Target completion rate (Completed / 6,000) | {fmt(client['target_completion_rate'] * 100, 3)}% |")
+    add(
+        f"| Client-completed flows (response status Completed) | {fmt(client['client_completed'])} |"
+    )
+    add(
+        f"| Attempted-flow error rate (not Completed / flow records) | {fmt(client['attempted_error_rate'] * 100, 3)}% |"
+    )
+    add(
+        f"| Payment-attempt error rate (not Completed / payment attempts) | {fmt(client.get('payment_attempt_error_rate', 0) * 100, 3)}% |"
+    )
+    add(
+        f"| Target completion rate (Completed / 6,000) | {fmt(client['target_completion_rate'] * 100, 3)}% |"
+    )
     add("")
     add("Offered/actual payment-attempts timeline:")
     add("")
-    add(f"- Measurement window: `{schedule['measurement_start_epoch']:.3f}` → `{schedule['measurement_end_epoch']:.3f}` epoch")
+    add(
+        f"- Measurement window: `{schedule['measurement_start_epoch']:.3f}` → `{schedule['measurement_end_epoch']:.3f}` epoch"
+    )
     if mode == "open-loop":
-        add(f"- Open-loop offered slots: {fmt(schedule.get('flows_scheduled', schedule['total_flows']))} scheduled at {schedule['rate_flows_per_second']:g}/s; {fmt(client.get('slots_started', client['flows_started']))} flows started; {fmt(client.get('unrecorded_spawned_flows', 0))} spawned flows had no record written (cancelled at Locust run-time cutoff); {fmt(client.get('flow_starts_after_window', 0))} recorded flow starts occurred after the nominal 60 s window")
+        add(
+            f"- Open-loop offered slots: {fmt(schedule.get('flows_scheduled', schedule['total_flows']))} scheduled at {schedule['rate_flows_per_second']:g}/s; {fmt(client.get('slots_started', client['flows_started']))} flows started; {fmt(client.get('unrecorded_spawned_flows', 0))} spawned flows had no record written (cancelled at Locust run-time cutoff); {fmt(client.get('flow_starts_after_window', 0))} recorded flow starts occurred after the nominal 60 s window"
+        )
     else:
-        add(f"- Closed-loop slot range: {fmt(schedule['total_flows'])} slots at {schedule['rate_flows_per_second']:g}/s; only {fmt(client.get('slots_started', client['flows_started']))} flows started ({fmt(client.get('slots_not_started', client['missed_scheduled_slots']))} slots never claimed because the configured client user pool was busy; Locust ran up to {schedule.get('users_requested', 'n/a')} concurrent users)")
-    add(f"- Payment attempts inside the 60 s window: {fmt(client['attempts_in_window'])}; per-second buckets ({int(round(schedule['duration_seconds']))} buckets): min {fmt(client['attempts_per_second_min'], 1)}, max {fmt(client['attempts_per_second_max'], 1)}, empty buckets {fmt(client['attempts_empty_seconds'])}")
-    add(f"- DB Completed per-second buckets: min {fmt(db.get('completed_per_second_min', 0), 1)}, max {fmt(db.get('completed_per_second_max', 0), 1)}, empty buckets {fmt(db.get('completed_empty_seconds', 0))}")
+        add(
+            f"- Closed-loop slot range: {fmt(schedule['total_flows'])} slots at {schedule['rate_flows_per_second']:g}/s; only {fmt(client.get('slots_started', client['flows_started']))} flows started ({fmt(client.get('slots_not_started', client['missed_scheduled_slots']))} slots never claimed because the configured client user pool was busy; Locust ran up to {schedule.get('users_requested', 'n/a')} concurrent users)"
+        )
+    add(
+        f"- Payment attempts inside the 60 s window: {fmt(client['attempts_in_window'])}; per-second buckets ({int(round(schedule['duration_seconds']))} buckets): min {fmt(client['attempts_per_second_min'], 1)}, max {fmt(client['attempts_per_second_max'], 1)}, empty buckets {fmt(client['attempts_empty_seconds'])}"
+    )
+    add(
+        f"- DB Completed per-second buckets: min {fmt(db.get('completed_per_second_min', 0), 1)}, max {fmt(db.get('completed_per_second_max', 0), 1)}, empty buckets {fmt(db.get('completed_empty_seconds', 0))}"
+    )
     add("")
     adds = [
         ("Flow slots scheduled (target 100/s × 60 s)", schedule["total_flows"]),
-        ("Flow slots started (scheduler spawned task)", client.get("slots_started", client["flows_started"])),
+        (
+            "Flow slots started (scheduler spawned task)",
+            client.get("slots_started", client["flows_started"]),
+        ),
         ("Flow records written (client outcome captured)", client["flows_started"]),
         ("Inquiry HTTP 201 references returned", client.get("inquiry_http_201", 0)),
-        ("Submitted payment requests (HTTP POST /api/payments initiated)", client["payment_attempts"]),
+        (
+            "Submitted payment requests (HTTP POST /api/payments initiated)",
+            client["payment_attempts"],
+        ),
         ("Accepted by API (HTTP 200 response)", client["payment_http_200"]),
         ("Completed in PostgreSQL (successful biller settlement)", db.get("completed", 0)),
         ("Failed", db.get("failed", 0)),
@@ -557,8 +607,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
     else:
         add("- none")
     add("")
-    add(f"Payment HTTP status counts: `{json.dumps(client['payment_http_status_counts'], sort_keys=True)}`")
-    add(f"Inquiry HTTP status counts: `{json.dumps(client['inquiry_http_status_counts'], sort_keys=True)}`")
+    add(
+        f"Payment HTTP status counts: `{json.dumps(client['payment_http_status_counts'], sort_keys=True)}`"
+    )
+    add(
+        f"Inquiry HTTP status counts: `{json.dumps(client['inquiry_http_status_counts'], sort_keys=True)}`"
+    )
     add("")
 
     add("## Response-time latency (milliseconds)")
@@ -590,7 +644,9 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add("")
     add("Locust CSV cross-check (Locust's own HTTP stats):")
     add("")
-    add("| Request name | Count | Failures | Avg ms | Median ms | P95 ms | P99 ms | Max ms | Requests/s |")
+    add(
+        "| Request name | Count | Failures | Avg ms | Median ms | P95 ms | P99 ms | Max ms | Requests/s |"
+    )
     add("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     if locust:
         for name, row in locust.items():
@@ -610,9 +666,7 @@ def render_markdown(summary: dict[str, Any]) -> str:
         add("| Final payment status | Count | Amount sum EGP | Fee sum EGP |")
         add("|---|---:|---:|---:|")
         for status, data in sorted(db.get("statuses", {}).items()):
-            add(
-                f"| `{status}` | {fmt(data['count'])} | {data['amount_sum']} | {data['fee_sum']} |"
-            )
+            add(f"| `{status}` | {fmt(data['count'])} | {data['amount_sum']} | {data['fee_sum']} |")
         add("")
         add("Payment row reason breakdown:")
         add("")
@@ -620,18 +674,32 @@ def render_markdown(summary: dict[str, Any]) -> str:
             reason = item["reason"] or "(none)"
             add(f"- `{item['status']}` / `{reason}`: {fmt(item['count'])}")
         add("")
-        add(f"- Payment inquiries stored (not counted as payments): **{fmt(db.get('inquiry_count', 0))}**")
-        add(f"- Fraud attempts recorded by reason: `{json.dumps(db.get('fraud_attempts_by_reason', {}), sort_keys=True)}`")
-        add(f"- Explicit refund requests: total {fmt(db['refund_requests']['total'])}; approved {fmt(db['refund_requests']['approved'])}")
-        add(f"- Wallet negative-available balance check: {fmt(db.get('wallets_with_negative_available', 0))} negative of {fmt(db.get('wallet_count', 0))} wallets")
-        add(f"- Biller distribution: `{json.dumps(db.get('biller_distribution', {}), sort_keys=True)}`")
+        add(
+            f"- Payment inquiries stored (not counted as payments): **{fmt(db.get('inquiry_count', 0))}**"
+        )
+        add(
+            f"- Fraud attempts recorded by reason: `{json.dumps(db.get('fraud_attempts_by_reason', {}), sort_keys=True)}`"
+        )
+        add(
+            f"- Explicit refund requests: total {fmt(db['refund_requests']['total'])}; approved {fmt(db['refund_requests']['approved'])}"
+        )
+        add(
+            f"- Wallet negative-available balance check: {fmt(db.get('wallets_with_negative_available', 0))} negative of {fmt(db.get('wallet_count', 0))} wallets"
+        )
+        add(
+            f"- Biller distribution: `{json.dumps(db.get('biller_distribution', {}), sort_keys=True)}`"
+        )
         add("")
         add("Mock ElectroCo settlement CSV:")
         add("")
-        add(f"- Retrieved rows: {fmt(mock.get('rows', 0))}; statuses: `{json.dumps(mock.get('statuses', {}), sort_keys=True)}`")
+        add(
+            f"- Retrieved rows: {fmt(mock.get('rows', 0))}; statuses: `{json.dumps(mock.get('statuses', {}), sort_keys=True)}`"
+        )
         add("")
         pg = db.get("pg_stat_database", {})
-        add(f"- PG statistics: commits {fmt(pg.get('xact_commit', 0))}, rollbacks {fmt(pg.get('xact_rollback', 0))}, deadlocks {fmt(pg.get('deadlocks', 0))}, temp files {fmt(pg.get('temp_files', 0))}")
+        add(
+            f"- PG statistics: commits {fmt(pg.get('xact_commit', 0))}, rollbacks {fmt(pg.get('xact_rollback', 0))}, deadlocks {fmt(pg.get('deadlocks', 0))}, temp files {fmt(pg.get('temp_files', 0))}"
+        )
     else:
         add(f"Database metrics unavailable: {db.get('error', 'unknown error')}")
     add("")
@@ -771,21 +839,33 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add("| Check | Target | Measured | Pass |")
     add("|---|---:|---:|---|")
     for item in checks:
-        add(
-            f"| {item['name']} | {item['target']} | {item['measured']} | {fmt(item['passed'])} |"
-        )
+        add(f"| {item['name']} | {item['target']} | {item['measured']} | {fmt(item['passed'])} |")
     add("")
     add("## Limitations and interpretation")
     add("")
-    add("- This is a local single-host run: Locust, the API, PostgreSQL and all mocks shared a 2-vCPU / ~3.3 GiB host in Docker. The host was also running unrelated desktop processes and earlier disposable stacks; host CPU was saturated during measurement, so results are launch-blocking evidence for this shared-host configuration, not isolated capacity.")
-    add("- The API runs one Uvicorn worker with default SQLAlchemy pool settings (no explicit pool_size/overflow override). The payment flow uses real API endpoints, real PostgreSQL transactions, the real ElectroCo v2 adapter and mock ElectroCo HTTP responses; AquaCo/TopUpNet were running but not targeted by this ElectroCo scenario.")
-    add("- `Refunded` in this scenario means the synchronous biller failure path released the held funds (status transitioned `SentToBiller`→`Failed`→`Refunded`); it is not an approved customer refund request (see explicit refund request count above).")
-    add("- Payer velocity rule allows 5 attempts per payer in a sliding 60 s window; the schedule interleaves 1,200 payers (5 payments each) so each payer's payments are about 12 s apart and each wallet has 2,000 EGP for 5 × 352.50 EGP.")
+    add(
+        "- This is a local single-host run: Locust, the API, PostgreSQL and all mocks shared a 2-vCPU / ~3.3 GiB host in Docker. The host was also running unrelated desktop processes and earlier disposable stacks; host CPU was saturated during measurement, so results are launch-blocking evidence for this shared-host configuration, not isolated capacity."
+    )
+    add(
+        "- The API runs one Uvicorn worker with default SQLAlchemy pool settings (no explicit pool_size/overflow override). The payment flow uses real API endpoints, real PostgreSQL transactions, the real ElectroCo v2 adapter and mock ElectroCo HTTP responses; AquaCo/TopUpNet were running but not targeted by this ElectroCo scenario."
+    )
+    add(
+        "- `Refunded` in this scenario means the synchronous biller failure path released the held funds (status transitioned `SentToBiller`→`Failed`→`Refunded`); it is not an approved customer refund request (see explicit refund request count above)."
+    )
+    add(
+        "- Payer velocity rule allows 5 attempts per payer in a sliding 60 s window; the schedule interleaves 1,200 payers (5 payments each) so each payer's payments are about 12 s apart and each wallet has 2,000 EGP for 5 × 352.50 EGP."
+    )
     if mode == "open-loop":
-        add("- In open-loop overload, the client continues offering 100 flow slots/s even after the server saturates; `Payment HTTP/transport errors/timeouts` includes requests that timed out at the client timeout and therefore may still have been processed server-side afterward. Payment attempts only count flows whose inquiry returned a reference so the payment request could be sent. DB status rows are queried shortly after Locust exits; queued timed-out inquiries may still drain afterward, so the stored inquiry count is a snapshot and payment outcomes should be read with the span/pending notes above.")
+        add(
+            "- In open-loop overload, the client continues offering 100 flow slots/s even after the server saturates; `Payment HTTP/transport errors/timeouts` includes requests that timed out at the client timeout and therefore may still have been processed server-side afterward. Payment attempts only count flows whose inquiry returned a reference so the payment request could be sent. DB status rows are queried shortly after Locust exits; queued timed-out inquiries may still drain afterward, so the stored inquiry count is a snapshot and payment outcomes should be read with the span/pending notes above."
+        )
     else:
-        add(f"- The Locust client had {schedule.get('users_requested', 'n/a')} concurrent users (matching the existing k6 `maxVUs=200`). With server flow time rising above 2 s, all users stayed busy and the 100/s slot schedule could not be met; missed slots are reported above as dropped load, not as successful payments.")
-    add("- Results apply only to this disposable stack, host and configuration; they are not production capacity evidence.")
+        add(
+            f"- The Locust client had {schedule.get('users_requested', 'n/a')} concurrent users (matching the existing k6 `maxVUs=200`). With server flow time rising above 2 s, all users stayed busy and the 100/s slot schedule could not be met; missed slots are reported above as dropped load, not as successful payments."
+        )
+    add(
+        "- Results apply only to this disposable stack, host and configuration; they are not production capacity evidence."
+    )
     add("")
     add("## Artifacts")
     add("")
@@ -793,7 +873,9 @@ def render_markdown(summary: dict[str, Any]) -> str:
     add(f"- Schedule metadata: `{summary['artifacts']['schedule_json']}`")
     add(f"- Locust CSV/logs: `{summary['artifacts']['results_dir']}`")
     add(f"- Machine summary: `{summary['artifacts']['summary_json']}`")
-    add("- Saved logs: app.log, db.log, electroco.log, aquaco.log, topupnet.log, locust.log, monitor.csv, electroco_settlements.csv")
+    add(
+        "- Saved logs: app.log, db.log, electroco.log, aquaco.log, topupnet.log, locust.log, monitor.csv, electroco_settlements.csv"
+    )
     add("")
     return "\n".join(lines)
 
@@ -832,33 +914,21 @@ def main() -> int:
     inquiry_present = [r for r in records if r.get("inquiry_started_epoch") is not None]
     payment_records = [r for r in records if r.get("payment_started_epoch") is not None]
     payment_http_200 = [r for r in payment_records if r.get("payment_http_status") == 200]
-    payment_http_errors = [
-        r for r in payment_records if r.get("payment_http_status") != 200
-    ]
-    inquiry_http_errors = [
-        r for r in inquiry_present if r.get("inquiry_http_status") != 201
-    ]
+    payment_http_errors = [r for r in payment_records if r.get("payment_http_status") != 200]
+    inquiry_http_errors = [r for r in inquiry_present if r.get("inquiry_http_status") != 201]
     client_completed_records = [
         r for r in payment_records if r.get("payment_response_status") == "Completed"
     ]
     response_status_counts = Counter(
         r.get("payment_response_status") or "NO_RESPONSE" for r in payment_records
     )
-    payment_http_status_counts = Counter(
-        str(r.get("payment_http_status")) for r in payment_records
-    )
-    inquiry_http_status_counts = Counter(
-        str(r.get("inquiry_http_status")) for r in inquiry_present
-    )
+    payment_http_status_counts = Counter(str(r.get("payment_http_status")) for r in payment_records)
+    inquiry_http_status_counts = Counter(str(r.get("inquiry_http_status")) for r in inquiry_present)
 
     attempt_times = [float(r["payment_started_epoch"]) for r in payment_records]
-    attempt_span = (
-        max(attempt_times) - min(attempt_times) if len(attempt_times) >= 2 else 0.0
-    )
+    attempt_span = max(attempt_times) - min(attempt_times) if len(attempt_times) >= 2 else 0.0
     attempts_in_window = sum(
-        1
-        for stamp in attempt_times
-        if measurement_start <= stamp <= measurement_end + 1e-6
+        1 for stamp in attempt_times if measurement_start <= stamp <= measurement_end + 1e-6
     )
     attempt_buckets = [0] * int(round(duration))
     for stamp in attempt_times:
@@ -882,15 +952,12 @@ def main() -> int:
         if r.get("inquiry_duration_ms") is not None
     ]
     flow_durations = [
-        float(r["flow_duration_ms"])
-        for r in records
-        if r.get("flow_duration_ms") is not None
+        float(r["flow_duration_ms"]) for r in records if r.get("flow_duration_ms") is not None
     ]
     start_delays = [
         (float(r["flow_started_epoch"]) - float(r["scheduled_start_epoch"])) * 1000.0
         for r in records
-        if r.get("flow_started_epoch") is not None
-        and r.get("scheduled_start_epoch") is not None
+        if r.get("flow_started_epoch") is not None and r.get("scheduled_start_epoch") is not None
     ]
 
     db_metrics: dict[str, Any]
@@ -923,9 +990,7 @@ def main() -> int:
                 completed_buckets[bucket] += 1
         db_metrics["completed_per_second_min"] = min(completed_buckets)
         db_metrics["completed_per_second_max"] = max(completed_buckets)
-        db_metrics["completed_empty_seconds"] = sum(
-            1 for count in completed_buckets if count == 0
-        )
+        db_metrics["completed_empty_seconds"] = sum(1 for count in completed_buckets if count == 0)
         created_epochs = db_metrics["created_epochs"]
         if completed_epochs and created_epochs:
             db_metrics["completion_span_s"] = max(completed_epochs) - min(created_epochs)
@@ -967,9 +1032,7 @@ def main() -> int:
             timeout=10.0,
         )
         if response.status_code == 200:
-            (results_dir / "electroco_settlements.csv").write_text(
-                response.text, encoding="utf-8"
-            )
+            (results_dir / "electroco_settlements.csv").write_text(response.text, encoding="utf-8")
             mock = parse_settlement_csv(response.text)
         else:
             mock = {
@@ -983,22 +1046,14 @@ def main() -> int:
 
     flows_started = len(records)
     flow_start_times = [
-        float(r["flow_started_epoch"])
-        for r in records
-        if r.get("flow_started_epoch") is not None
+        float(r["flow_started_epoch"]) for r in records if r.get("flow_started_epoch") is not None
     ]
     flow_start_span = (
-        max(flow_start_times) - min(flow_start_times)
-        if len(flow_start_times) >= 2
-        else 0.0
+        max(flow_start_times) - min(flow_start_times) if len(flow_start_times) >= 2 else 0.0
     )
-    flow_start_rate_span = (
-        flows_started / flow_start_span if flow_start_span > 0 else None
-    )
+    flow_start_rate_span = flows_started / flow_start_span if flow_start_span > 0 else None
     flow_starts_after_window = sum(
-        1
-        for stamp in flow_start_times
-        if stamp > measurement_end + 1e-6
+        1 for stamp in flow_start_times if stamp > measurement_end + 1e-6
     )
     mode = str(schedule.get("mode", "closed-loop"))
     payment_attempts = len(payment_records)
@@ -1008,9 +1063,7 @@ def main() -> int:
     slots_not_started = max(0, total_expected - slots_started)
     attempts_normalized_rate = payment_attempts / duration
     attempts_window_rate = attempts_in_window / duration
-    attempts_span_rate = (
-        payment_attempts / attempt_span if attempt_span > 0 else None
-    )
+    attempts_span_rate = payment_attempts / attempt_span if attempt_span > 0 else None
     completed_per_second = db_metrics["completed"] / duration
     completed_in_window = sum(
         1
@@ -1019,9 +1072,7 @@ def main() -> int:
     )
     completed_window_rate = completed_in_window / duration
     completion_span = float(db_metrics.get("completion_span_s", 0.0))
-    completed_span_rate = (
-        db_metrics["completed"] / completion_span if completion_span > 0 else None
-    )
+    completed_span_rate = db_metrics["completed"] / completion_span if completion_span > 0 else None
     db_metrics["completed_in_window"] = completed_in_window
     db_metrics["completed_per_second_window"] = completed_window_rate
     db_metrics["completed_per_second_span"] = completed_span_rate
@@ -1139,9 +1190,7 @@ def main() -> int:
         "dropped_after_window": int(schedule.get("dropped_after_window", 0)),
         "users_requested": schedule.get("users_requested"),
         "inquiry_requests": len(inquiry_present),
-        "inquiry_http_201": sum(
-            1 for r in inquiry_present if r.get("inquiry_http_status") == 201
-        ),
+        "inquiry_http_201": sum(1 for r in inquiry_present if r.get("inquiry_http_status") == 201),
         "inquiry_http_errors": len(inquiry_http_errors),
         "inquiry_http_status_counts": dict(inquiry_http_status_counts),
         "payment_attempts": payment_attempts,
@@ -1204,9 +1253,7 @@ def main() -> int:
         },
     }
 
-    (results_dir / "summary.json").write_text(
-        json.dumps(summary, indent=2), encoding="utf-8"
-    )
+    (results_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     report_out.parent.mkdir(parents=True, exist_ok=True)
     report_text = render_markdown(summary)
     report_out.write_text(report_text, encoding="utf-8")

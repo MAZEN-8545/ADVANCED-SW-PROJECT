@@ -1020,22 +1020,16 @@ async def test_repeated_http_payment_request_replays_completed_aquaco_payment(
     pay_requests = use_aquaco_mock(env, monkeypatch, transport)
 
     async with payment_client as client:
-        inquiry = await quote(
-            client, service="aquaco", fields={"number": "87654321"}
-        )
+        inquiry = await quote(client, service="aquaco", fields={"number": "87654321"})
         assert inquiry.status_code == 201, inquiry.text
         assert inquiry.json()["amount"] == "240.00"
 
-        first = await pay(
-            client, inquiry.json()["reference"], key="same-http-key"
-        )
+        first = await pay(client, inquiry.json()["reference"], key="same-http-key")
         assert first.status_code == 200
         payment = first.json()
         assert payment["status"] == "Completed"
 
-        replay = await pay(
-            client, inquiry.json()["reference"], key="same-http-key"
-        )
+        replay = await pay(client, inquiry.json()["reference"], key="same-http-key")
         assert replay.status_code == 200
         assert replay.json() == payment
 
@@ -1063,16 +1057,12 @@ async def test_new_payment_attempt_for_already_paid_aquaco_bill_is_rejected_and_
 ):
     env = payment_env
     with env.sessions.begin() as session:
-        env.ports.ledger(
-            session, CUSTOMER.account_id, None, "TOPUP", Decimal("300.00")
-        )
+        env.ports.ledger(session, CUSTOMER.account_id, None, "TOPUP", Decimal("300.00"))
     transport = ASGITransport(app=aquaco_app(normal_delay=0))
     pay_requests = use_aquaco_mock(env, monkeypatch, transport)
 
     async with payment_client as client:
-        first_inquiry = await quote(
-            client, service="aquaco", fields={"number": "87654321"}
-        )
+        first_inquiry = await quote(client, service="aquaco", fields={"number": "87654321"})
         assert first_inquiry.status_code == 201, first_inquiry.text
         first = (
             await pay(
@@ -1084,9 +1074,7 @@ async def test_new_payment_attempt_for_already_paid_aquaco_bill_is_rejected_and_
         assert first["status"] == "Completed"
         assert balance(env) == (Decimal("457.50"), Decimal("0.00"))
 
-        second_inquiry = await quote(
-            client, service="aquaco", fields={"number": "87654321"}
-        )
+        second_inquiry = await quote(client, service="aquaco", fields={"number": "87654321"})
         assert second_inquiry.status_code == 201, second_inquiry.text
         second = (
             await pay(
@@ -1099,9 +1087,7 @@ async def test_new_payment_attempt_for_already_paid_aquaco_bill_is_rejected_and_
         assert second["status"] == "Refunded"
         assert second["reason"] == "This water bill has already been paid."
 
-        original = await client.get(
-            f"/api/payments/{first['reference']}", headers=auth("customer")
-        )
+        original = await client.get(f"/api/payments/{first['reference']}", headers=auth("customer"))
         assert original.json()["status"] == "Completed"
 
         first_support = (
@@ -1145,9 +1131,7 @@ async def test_new_payment_attempt_for_already_paid_aquaco_bill_is_rejected_and_
         assert session.scalar(select(func.count()).select_from(RefundRequest)) == 0
         second_entries = (
             session.execute(
-                text(
-                    "SELECT kind FROM test_ledger WHERE reference=:reference ORDER BY id"
-                ),
+                text("SELECT kind FROM test_ledger WHERE reference=:reference ORDER BY id"),
                 {"reference": UUID(second["reference"])},
             )
             .scalars()

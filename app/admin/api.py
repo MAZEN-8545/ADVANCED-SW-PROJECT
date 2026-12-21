@@ -182,12 +182,18 @@ def _account_page(
 @router.get("/overview", response_model=AdminOverview)
 def overview(_admin: Admin, session: SessionDep):
     """All-time totals grounded in the existing accounts and payment tables."""
-    total_customers = session.scalar(
-        select(func.count()).select_from(Account).where(Account.kind == AccountKind.CUSTOMER)
-    ) or 0
-    total_agents = session.scalar(
-        select(func.count()).select_from(Account).where(Account.kind == AccountKind.AGENT)
-    ) or 0
+    total_customers = (
+        session.scalar(
+            select(func.count()).select_from(Account).where(Account.kind == AccountKind.CUSTOMER)
+        )
+        or 0
+    )
+    total_agents = (
+        session.scalar(
+            select(func.count()).select_from(Account).where(Account.kind == AccountKind.AGENT)
+        )
+        or 0
+    )
     status_counts = {
         status: int(count)
         for status, count in session.execute(
@@ -227,12 +233,22 @@ def overview(_admin: Admin, session: SessionDep):
         .join(RefundRequest, RefundRequest.reference == Payment.reference)
         .where(RefundRequest.approved_at.is_not(None))
     )
-    refunds_pending = session.scalar(
-        select(func.count()).select_from(RefundRequest).where(RefundRequest.approved_at.is_(None))
-    ) or 0
-    refunds_approved = session.scalar(
-        select(func.count()).select_from(RefundRequest).where(RefundRequest.approved_at.is_not(None))
-    ) or 0
+    refunds_pending = (
+        session.scalar(
+            select(func.count())
+            .select_from(RefundRequest)
+            .where(RefundRequest.approved_at.is_(None))
+        )
+        or 0
+    )
+    refunds_approved = (
+        session.scalar(
+            select(func.count())
+            .select_from(RefundRequest)
+            .where(RefundRequest.approved_at.is_not(None))
+        )
+        or 0
+    )
 
     return AdminOverview(
         total_customers=int(total_customers),
@@ -319,13 +335,10 @@ def _payment_filters(
     if biller_code:
         filters.append(Payment.biller_code == biller_code.strip().upper())
     if date_from is not None:
-        filters.append(
-            Payment.created_at >= datetime.combine(date_from, time.min, tzinfo=UTC)
-        )
+        filters.append(Payment.created_at >= datetime.combine(date_from, time.min, tzinfo=UTC))
     if date_to is not None:
         filters.append(
-            Payment.created_at
-            < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=UTC)
+            Payment.created_at < datetime.combine(date_to + timedelta(days=1), time.min, tzinfo=UTC)
         )
     pattern = _search_pattern(search)
     if pattern is not None:
@@ -367,13 +380,16 @@ def list_payments(
         .outerjoin(RefundRequest, RefundRequest.reference == Payment.reference)
         .where(*filters)
     )
-    total = session.scalar(
-        select(func.count())
-        .select_from(Payment)
-        .outerjoin(Account, Account.id == Payment.payer_id)
-        .outerjoin(RefundRequest, RefundRequest.reference == Payment.reference)
-        .where(*filters)
-    ) or 0
+    total = (
+        session.scalar(
+            select(func.count())
+            .select_from(Payment)
+            .outerjoin(Account, Account.id == Payment.payer_id)
+            .outerjoin(RefundRequest, RefundRequest.reference == Payment.reference)
+            .where(*filters)
+        )
+        or 0
+    )
     rows = session.execute(
         base.order_by(Payment.created_at.desc(), Payment.reference.desc())
         .limit(limit)
@@ -444,13 +460,16 @@ def _refund_page(
                 Account.phone_number.ilike(pattern),
             )
         )
-    total = session.scalar(
-        select(func.count())
-        .select_from(RefundRequest)
-        .join(Payment, Payment.reference == RefundRequest.reference)
-        .outerjoin(Account, Account.id == Payment.payer_id)
-        .where(*filters)
-    ) or 0
+    total = (
+        session.scalar(
+            select(func.count())
+            .select_from(RefundRequest)
+            .join(Payment, Payment.reference == RefundRequest.reference)
+            .outerjoin(Account, Account.id == Payment.payer_id)
+            .where(*filters)
+        )
+        or 0
+    )
     rows = session.execute(
         select(RefundRequest, Payment, Account)
         .join(Payment, Payment.reference == RefundRequest.reference)
@@ -489,9 +508,7 @@ def list_refunds(
     limit: Limit = 20,
     offset: Offset = 0,
 ):
-    return _refund_page(
-        session, search=search, status=status, limit=limit, offset=offset
-    )
+    return _refund_page(session, search=search, status=status, limit=limit, offset=offset)
 
 
 @support_router.get("/refunds", response_model=AdminRefundPage)
@@ -504,9 +521,7 @@ def support_list_refunds(
     offset: Offset = 0,
 ):
     """Support-only refund queue feeding the existing support approval routes."""
-    return _refund_page(
-        session, search=search, status=status, limit=limit, offset=offset
-    )
+    return _refund_page(session, search=search, status=status, limit=limit, offset=offset)
 
 
 @router.get("/audit", response_model=AdminAuditPage)
@@ -541,9 +556,7 @@ def list_audit(
     if object_type:
         filters.append(AuditEntry.object_type == object_type.strip())
     if date_from is not None:
-        filters.append(
-            AuditEntry.occurred_at >= datetime.combine(date_from, time.min, tzinfo=UTC)
-        )
+        filters.append(AuditEntry.occurred_at >= datetime.combine(date_from, time.min, tzinfo=UTC))
     if date_to is not None:
         filters.append(
             AuditEntry.occurred_at
@@ -616,8 +629,7 @@ def admin_catalog(_admin: Admin, request: Request, session: SessionDep):
     for service in services:
         biller = biller_by_id[service.biller_id]
         fee_rule_configured = (
-            service.public_id in fee_keys
-            or biller.code.strip().upper() in fee_keys
+            service.public_id in fee_keys or biller.code.strip().upper() in fee_keys
         )
         services_by_biller[service.biller_id].append(
             AdminCatalogService(

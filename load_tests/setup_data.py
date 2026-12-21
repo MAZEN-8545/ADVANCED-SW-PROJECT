@@ -100,7 +100,9 @@ async def request_json(
         raise RuntimeError(f"{label}: transport error: {error!r}") from error
     if response.status_code != expected:
         snippet = response.text[:500]
-        raise RuntimeError(f"{label}: expected HTTP {expected}, got {response.status_code}: {snippet}")
+        raise RuntimeError(
+            f"{label}: expected HTTP {expected}, got {response.status_code}: {snippet}"
+        )
     try:
         payload = response.json()
     except ValueError as error:

@@ -115,14 +115,23 @@ def read_proc_cpu_rss(pid: int) -> tuple[int | None, float | None]:
         return None, None
 
 
-def sample_docker_stats(containers: list[tuple[str, str]]) -> dict[str, tuple[float | None, float | None]]:
+def sample_docker_stats(
+    containers: list[tuple[str, str]],
+) -> dict[str, tuple[float | None, float | None]]:
     names = [name for _key, name in containers]
     result: dict[str, tuple[float | None, float | None]] = {
         key: (None, None) for key, _name in containers
     }
     try:
         completed = subprocess.run(
-            ["docker", "stats", "--no-stream", "--format", "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}", *names],
+            [
+                "docker",
+                "stats",
+                "--no-stream",
+                "--format",
+                "{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}",
+                *names,
+            ],
             capture_output=True,
             text=True,
             timeout=15,
@@ -248,9 +257,7 @@ def main() -> int:
             row["host_cpu_pct"] = "" if host_cpu is None else f"{host_cpu:.2f}"
             mem_total, mem_available = read_mem_available_mb()
             row["host_mem_total_mb"] = "" if mem_total is None else f"{mem_total:.1f}"
-            row["host_mem_available_mb"] = (
-                "" if mem_available is None else f"{mem_available:.1f}"
-            )
+            row["host_mem_available_mb"] = "" if mem_available is None else f"{mem_available:.1f}"
             load1 = read_load1()
             row["load1"] = "" if load1 is None else f"{load1:.2f}"
 
@@ -273,10 +280,7 @@ def main() -> int:
                             if elapsed > 0:
                                 locust_cpu = max(
                                     0.0,
-                                    100.0
-                                    * (ticks - prev_locust[1])
-                                    / clock_ticks
-                                    / elapsed,
+                                    100.0 * (ticks - prev_locust[1]) / clock_ticks / elapsed,
                                 )
                         prev_locust = (pid, ticks, now_mono)
                         locust_rss = rss
