@@ -183,6 +183,33 @@ async def test_hc8_gateway_exposes_all_biller_port_operations_for_new_biller(mon
 
 
 @pytest.mark.asyncio
+async def test_hc8_extra_service_under_supported_biller_reuses_adapter_without_new_code(
+    monkeypatch, tmp_path
+):
+    """Services are catalog data keyed by public_id, not adapter registry entries.
+
+    Adding another service under an already-supported biller needs no new adapter,
+    ``_REGISTRY`` entry, YAML block or gateway branch: both services resolve through
+    the same biller-code adapter.
+    """
+    DemoCoAdapter.instances.clear()
+    _, config = _config_with_new_biller(tmp_path)
+    registry_before = set(factory._REGISTRY)
+    monkeypatch.setitem(factory._REGISTRY, "DEMOCO", DemoCoAdapter)
+    gateway = BillerGateway(config)
+
+    first = await gateway.inquire(PayableService("democo-prepaid", "DEMOCO", "METER-1"))
+    second = await gateway.inquire(PayableService("democo-postpaid", "DEMOCO", "ACCT-2"))
+
+    assert first == second == Decimal("100.00")
+    assert len(DemoCoAdapter.instances) == 1
+    assert DemoCoAdapter.instances[0].inquiries == ["METER-1", "ACCT-2"]
+    assert set(factory._REGISTRY) - {"DEMOCO"} == registry_before
+    assert "democo-prepaid" not in factory._REGISTRY
+    assert "democo-postpaid" not in factory._REGISTRY
+
+
+@pytest.mark.asyncio
 async def test_hc8_new_biller_requires_fee_rule_and_reaches_payment_path(monkeypatch, tmp_path):
     DemoCoAdapter.instances.clear()
     monkeypatch.setitem(factory._REGISTRY, "DEMOCO", DemoCoAdapter)
@@ -198,6 +225,7 @@ async def test_hc8_new_biller_requires_fee_rule_and_reaches_payment_path(monkeyp
                 session,
                 phone_number="01000003001",
                 display_name="HC8 Customer",
+                password="CorrectHorse1!",
             )
             catalog = CatalogService(session)
             biller = catalog.create_biller(
@@ -220,9 +248,25 @@ async def test_hc8_new_biller_requires_fee_rule_and_reaches_payment_path(monkeyp
                 label="Meter number",
                 display_order=1,
             )
+            # A second service under the same supported biller is catalog data only:
+            # no new adapter, registry entry, YAML block or gateway branch is added.
+            second_service = catalog.create_service(
+                biller.id,
+                public_id="democo-postpaid",
+                name="DemoCo Postpaid",
+                identifier_field="account_number",
+                min_amount=Decimal("5.00"),
+                max_amount=Decimal("10000.00"),
+            )
+            catalog.add_input_field(
+                second_service.id,
+                name="account_number",
+                label="Account number",
+                display_order=1,
+            )
             WalletService(session).top_up_by_card(
                 customer.id,
-                amount=Decimal("200.00"),
+                amount=Decimal("500.00"),
                 card_token="ok-hc8",
                 idempotency_key="hc8-funding",
             )
@@ -287,13 +331,41 @@ async def test_hc8_new_biller_requires_fee_rule_and_reaches_payment_path(monkeyp
         adapter = DemoCoAdapter.instances[0]
         assert adapter.base_url == "http://democo.test"
         assert adapter.timeout_s == 4.0
-        assert adapter.inquiries == ["METER-1", "METER-1"]
-        assert [request.payment_ref for request in adapter.payments] == [str(payment.reference)]
+
+        second_quote = await service.inquire(
+            payer,
+            "democo-postpaid",
+            {"account_number": "ACCT-2"},
+            None,
+        )
+        assert second_quote.amount == Decimal("100.00")
+        assert second_quote.fee == Decimal("3.00")
+
+        second_payment = await service.confirm(
+            payer, second_quote.reference, "hc8-second-service-payment-key"
+        )
+
+        assert second_payment.status is PaymentStatus.COMPLETED
+        assert second_payment.biller_code == "DEMOCO"
+        assert second_payment.biller_reference == "DEMO-REF-1"
+        assert second_payment.amount == Decimal("100.00")
+        assert second_payment.fee == Decimal("3.00")
+        assert len(DemoCoAdapter.instances) == 1
+        assert adapter.inquiries == ["METER-1", "METER-1", "ACCT-2", "ACCT-2"]
+        assert [request.payment_ref for request in adapter.payments] == [
+            str(payment.reference),
+            str(second_payment.reference),
+        ]
 
         with sessions() as session:
             stored = session.scalar(select(Payment).where(Payment.reference == payment.reference))
             assert stored is not None
             assert stored.status is PaymentStatus.COMPLETED
+            second_stored = session.scalar(
+                select(Payment).where(Payment.reference == second_payment.reference)
+            )
+            assert second_stored is not None
+            assert second_stored.status is PaymentStatus.COMPLETED
     finally:
         engine.dispose()
         with admin.begin() as connection:

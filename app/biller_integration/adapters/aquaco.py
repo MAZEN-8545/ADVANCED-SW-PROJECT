@@ -9,6 +9,7 @@ import httpx
 
 from app.biller_integration.base import (
     BillerAdapter,
+    BillerInquiry,
     BillerRequest,
     BillerResult,
     BillerStatus,
@@ -42,7 +43,7 @@ class AquaCoAdapter(BillerAdapter):
         self.base_url = base_url.rstrip("/")
         self.transport = transport
 
-    async def _inquire(self, service: PayableService) -> Decimal | BillerResult:
+    async def _inquire(self, service: PayableService) -> BillerInquiry | BillerResult:
         """Inquire the AquaCo bill amount with an XML POST."""
         root = ET.Element("InquiryRequest")
         ET.SubElement(root, "PayLinkReference").text = service.service_id
@@ -87,8 +88,8 @@ class AquaCoAdapter(BillerAdapter):
     def _translate_inquiry(
         payment_ref: str,
         content: bytes,
-    ) -> Decimal | BillerResult:
-        """Translate an AquaCo inquiry response into a Decimal or result."""
+    ) -> BillerInquiry | BillerResult:
+        """Translate an AquaCo inquiry response into inquiry details or a result."""
         try:
             root = ET.fromstring(content)
         except ET.ParseError:
@@ -108,7 +109,21 @@ class AquaCoAdapter(BillerAdapter):
                 except InvalidOperation:
                     amount = None
                 if amount is not None and amount.is_finite():
-                    return amount
+                    customer_name = root.findtext(".//CustomerName")
+                    currency = root.findtext(".//Currency")
+                    return BillerInquiry(
+                        amount=amount,
+                        customer_name=(
+                            customer_name.strip()
+                            if isinstance(customer_name, str) and customer_name.strip()
+                            else None
+                        ),
+                        currency=(
+                            currency.strip().upper()
+                            if isinstance(currency, str) and currency.strip()
+                            else None
+                        ),
+                    )
             return BillerResult(
                 payment_ref=payment_ref,
                 status=BillerStatus.UNKNOWN,

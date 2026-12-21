@@ -20,6 +20,7 @@ def _customer(db_session, phone: str = "01200000001"):
         db_session,
         phone_number=phone,
         display_name="Status Customer",
+        password="CorrectHorse1!",
     )
     db_session.flush()
     return account

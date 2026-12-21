@@ -27,6 +27,7 @@ def test_lookup_returns_recipient_dto_for_existing_account(db_session):
         phone_number="01000000300",
         display_name="Recipient Customer",
         email="recipient@example.com",
+        password="CorrectHorse1!",
     )
     directory = adapter.RecipientDirectoryAdapter()
 
@@ -42,11 +43,13 @@ def test_lookup_maps_phone_number_and_email(db_session):
         phone_number="01000000301",
         display_name="Contact Customer",
         email="contact@example.com",
+        password="CorrectHorse1!",
     )
     email_missing, _ = register_customer(
         db_session,
         phone_number="01000000302",
         display_name="No Email Customer",
+        password="CorrectHorse1!",
     )
     directory = adapter.RecipientDirectoryAdapter()
 

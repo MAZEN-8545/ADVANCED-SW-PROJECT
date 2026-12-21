@@ -30,6 +30,9 @@ export interface Account {
   block_reason: string | null;
   blocked_until: string | null;
   verification_level: VerificationLevel | null;
+  terminal_code?: string | null;
+  shop_name?: string | null;
+  shop_address?: string | null;
 }
 
 export interface CustomerCreateRequest {
@@ -78,6 +81,11 @@ export type TopUpMethod = 'SIMULATED_CARD' | 'AGENT_CASH';
 export interface CardTopUpRequest {
   amount: string;
   card_token: string;
+}
+
+export interface AgentTopUpRequest {
+  customer_phone_number: string;
+  amount: string;
 }
 
 export interface TopUpResponse {

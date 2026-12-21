@@ -10,3 +10,4 @@ htmlcov
 .ruff_cache
 docs
 tests
+load_tests

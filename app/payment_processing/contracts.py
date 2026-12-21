@@ -8,7 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.biller_integration.base import BillerRequest, BillerResult
+from app.biller_integration.base import BillerInquiry, BillerRequest, BillerResult
 
 
 @dataclass(frozen=True)
@@ -103,7 +103,7 @@ class FeesPort(Protocol):
 
 
 class BillerPort(Protocol):
-    async def inquire(self, service: PayableService) -> Decimal: ...
+    async def inquire(self, service: PayableService) -> BillerInquiry | Decimal: ...
 
     async def pay(self, biller_code: str, request: BillerRequest) -> BillerResult: ...
 

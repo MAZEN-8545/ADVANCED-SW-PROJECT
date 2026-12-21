@@ -15,7 +15,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 from starlette.concurrency import run_in_threadpool
 
-from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.biller_integration.base import BillerInquiry, BillerRequest, BillerResult, BillerStatus
 from app.biller_integration.callbacks import record_callback
 from app.shared.audit import record_audit
 
@@ -183,9 +183,9 @@ class PaymentService:
             raise PaymentError(404, "payment not found")
         return payment
 
-    async def _inquire_amount(self, service: PayableService) -> Decimal:
+    async def _inquire_bill(self, service: PayableService) -> BillerInquiry:
         try:
-            amount = await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 self.ports.billers.inquire(service),
                 self.rules.billers.live_timeout_seconds,
             )
@@ -197,10 +197,29 @@ class PaymentService:
         except Exception as error:
             log.exception("Bill inquiry failed for %s", service.biller_code)
             raise PaymentError(502, "biller inquiry unavailable") from error
-        if not valid_money(amount):
+        if isinstance(result, Decimal):
+            result = BillerInquiry(amount=result)
+        if not isinstance(result, BillerInquiry) or not valid_money(result.amount):
             log.error("Invalid bill amount from %s", service.biller_code)
             raise PaymentError(502, "invalid amount from biller")
-        return amount
+        customer_name = result.customer_name
+        if isinstance(customer_name, str):
+            customer_name = customer_name.strip()[:200] or None
+        else:
+            customer_name = None
+        currency = result.currency
+        if isinstance(currency, str):
+            currency = currency.strip().upper()[:3] or None
+        else:
+            currency = None
+        return BillerInquiry(
+            amount=result.amount,
+            customer_name=customer_name,
+            currency=currency,
+        )
+
+    async def _inquire_amount(self, service: PayableService) -> Decimal:
+        return (await self._inquire_bill(service)).amount
 
     def _payable(self, service_id: str, fields: dict[str, str]) -> PayableService:
         with self.sessions() as session:
@@ -228,11 +247,16 @@ class PaymentService:
         if service.customer_sets_amount:
             if not valid_money(amount):
                 raise PaymentError(422, "a valid top-up amount is required")
+            inquiry_details = BillerInquiry(amount=amount)
         else:
             if amount is not None:
                 raise PaymentError(422, "the amount for this service is set by the biller")
-            amount = await self._inquire_amount(service)
-        return await run_in_threadpool(self._save_inquiry, payer, service, fields, amount)
+            inquiry_details = await self._inquire_bill(service)
+            amount = inquiry_details.amount
+        return await run_in_threadpool(
+            self._save_inquiry, payer, service, fields, amount, inquiry_details.customer_name,
+            inquiry_details.currency,
+        )
 
     def _save_inquiry(
         self,
@@ -240,6 +264,8 @@ class PaymentService:
         service: PayableService,
         fields: dict[str, str],
         amount: Decimal,
+        customer_name: str | None = None,
+        currency: str | None = None,
     ) -> BillInquiry:
         with self.sessions.begin() as session:
             try:
@@ -266,6 +292,8 @@ class PaymentService:
                 customer_identifier=service.customer_identifier,
                 customer_sets_amount=service.customer_sets_amount,
                 fields=fields,
+                customer_name=customer_name,
+                currency=currency,
                 amount=amount.quantize(CENT),
                 fee=prices.fee.quantize(CENT),
                 commission=prices.commission.quantize(CENT),

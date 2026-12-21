@@ -56,6 +56,7 @@ from app.accounts_wallet.models import (
     WalletTopUp,
 )
 from app.shared.audit import record_audit
+from app.shared.passwords import hash_password
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ def register_customer(
     *,
     phone_number: str,
     display_name: str,
+    password: str,
     email: str | None = None,
 ) -> tuple[Customer, Wallet]:
     """Create a customer and the matching empty EGP wallet.
@@ -84,7 +86,6 @@ def register_customer(
     the final guard; the pre-check gives the API a stable domain error and the caught
     IntegrityError covers a concurrent registration of the same number.
     """
-    phone_number = phone_number.strip()
     existing = session.scalar(select(Account.id).where(Account.phone_number == phone_number))
     if existing is not None:
         raise PhoneAlreadyRegisteredError("phone already registered")
@@ -93,6 +94,7 @@ def register_customer(
         kind=AccountKind.CUSTOMER,
         display_name=display_name,
         phone_number=phone_number,
+        password_hash=hash_password(password),
         email=email,
         verification_level=VerificationLevel.BASIC,
     )
@@ -133,6 +135,7 @@ def register_agent(
     *,
     phone_number: str,
     display_name: str,
+    password: str,
     terminal_code: str,
     shop_name: str,
     shop_address: str,
@@ -146,7 +149,6 @@ def register_agent(
     unique; the savepoint lets a concurrent unique violation be translated without making
     the caller's transaction unusable.
     """
-    phone_number = phone_number.strip()
     terminal_code = terminal_code.strip()
 
     existing_phone = session.scalar(select(Account.id).where(Account.phone_number == phone_number))
@@ -159,6 +161,7 @@ def register_agent(
     agent = Agent(
         display_name=display_name.strip(),
         phone_number=phone_number,
+        password_hash=hash_password(password),
         email=email,
         verification_level=VerificationLevel.VERIFIED,
         terminal_code=terminal_code,
@@ -206,7 +209,7 @@ def find_account(session: Session, account_id: uuid.UUID) -> Account:
 
 def find_account_by_phone(session: Session, phone_number: str) -> Account:
     """Return the one account using this phone number or raise the domain's not-found error."""
-    account = session.scalar(select(Account).where(Account.phone_number == phone_number.strip()))
+    account = session.scalar(select(Account).where(Account.phone_number == phone_number))
     if account is None:
         raise AccountNotFoundError("account not found")
     return account
@@ -801,7 +804,7 @@ class WalletService:
         """
         amount = _positive_amount(amount)
         key = _idempotency_key(idempotency_key)
-        phone_number = customer_phone_number.strip()
+        phone_number = customer_phone_number
 
         agent = find_account(self._session, agent_account_id)
         customer = self._session.scalar(

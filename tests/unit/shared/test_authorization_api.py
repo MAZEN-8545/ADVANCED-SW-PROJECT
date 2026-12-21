@@ -113,10 +113,10 @@ def _headers(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-def _register_customer(client, phone, name="Test Customer"):
+def _register_customer(client, phone, name="Test Customer", password="CorrectHorse1!"):
     response = client.post(
         "/accounts/customers",
-        json={"phone_number": phone, "display_name": name},
+        json={"phone_number": phone, "password": password, "display_name": name},
     )
     assert response.status_code == 201, response.text
     return UUID(response.json()["id"])
@@ -125,6 +125,7 @@ def _register_customer(client, phone, name="Test Customer"):
 def _agent_payload(phone="01100000999", terminal="HC4-AGENT"):
     return {
         "phone_number": phone,
+        "password": "CorrectHorse1!",
         "display_name": "Shop Owner",
         "terminal_code": terminal,
         "shop_name": "Corner Shop",
@@ -231,7 +232,11 @@ def test_public_routes_work_without_credentials_even_when_auth_is_configured(api
     registered = client.post(
         "/accounts/customers",
         headers=bogus,
-        json={"phone_number": "01000001001", "display_name": "Public Customer"},
+        json={
+            "phone_number": "01000001001",
+            "password": "CorrectHorse1!",
+            "display_name": "Public Customer",
+        },
     )
     assert registered.status_code == 201
     assert client.get("/catalog/billers", headers=bogus).json() == []
@@ -257,7 +262,11 @@ def test_missing_auth_port_fails_closed_only_on_protected_routes(monkeypatch):
             assert (
                 client.post(
                     "/accounts/customers",
-                    json={"phone_number": "01000001002", "display_name": "Public Customer"},
+                    json={
+                        "phone_number": "01000001002",
+                        "password": "CorrectHorse1!",
+                        "display_name": "Public Customer",
+                    },
                 ).status_code
                 == 201
             )
@@ -301,7 +310,11 @@ def test_create_app_builds_provider_from_environment_and_explicit_auth_wins(monk
         with TestClient(application) as client:
             registered = client.post(
                 "/accounts/customers",
-                json={"phone_number": "01000001003", "display_name": "Env Customer"},
+                json={
+                    "phone_number": "01000001003",
+                    "password": "CorrectHorse1!",
+                    "display_name": "Env Customer",
+                },
             )
             account_id = UUID(registered.json()["id"])
             token = application.state.auth.issue(account_id, "customer")

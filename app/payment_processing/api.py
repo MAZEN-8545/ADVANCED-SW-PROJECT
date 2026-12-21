@@ -78,6 +78,8 @@ class InquiryResponse(BaseModel):
     fee: Decimal
     total: Decimal
     expires_at: Timestamp
+    customer_name: str | None = None
+    currency: str | None = None
 
 
 class PayRequest(BaseModel):
@@ -144,6 +146,8 @@ class AuditResponse(BaseModel):
 class SupportResponse(BaseModel):
     payment: PaymentResponse
     payer_id: UUID
+    payer_name: str | None = None
+    payer_phone: str | None = None
     events: list[SupportEventResponse]
     ledger_entries: list[dict]
     notifications: list[dict]
@@ -186,6 +190,8 @@ async def inquire(body: InquiryRequest, payer: Payer, service: Service):
         fee=quote.fee,
         total=quote.amount + quote.fee,
         expires_at=quote.expires_at,
+        customer_name=getattr(quote, "customer_name", None),
+        currency=getattr(quote, "currency", None),
     )
 
 

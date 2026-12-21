@@ -43,6 +43,7 @@ def test_registration_is_audited(db_session):
         db_session,
         phone_number="01000000001",
         display_name="New Customer",
+        password="CorrectHorse1!",
     )
 
     (entry,) = _entries(db_session, "ACCOUNT_REGISTERED")
@@ -64,6 +65,7 @@ def test_agent_creation_records_the_admin_actor(db_session):
         shop_address="1 Market Street",
         actor_id=admin,
         actor_role="admin",
+        password="CorrectHorse1!",
     )
 
     (entry,) = _entries(db_session, "AGENT_CREATED")
@@ -78,6 +80,7 @@ def test_block_and_unblock_are_audited_with_reason(db_session):
         db_session,
         phone_number="01000000003",
         display_name="Blocked Customer",
+        password="CorrectHorse1!",
     )
     staff = uuid4()
 
@@ -103,6 +106,7 @@ def test_card_top_up_is_audited_once_per_idempotency_key(db_session):
         db_session,
         phone_number="01000000004",
         display_name="Card Customer",
+        password="CorrectHorse1!",
     )
     service = WalletService(db_session)
 
@@ -138,6 +142,7 @@ def test_declined_card_top_up_is_audited_without_credit(db_session):
         db_session,
         phone_number="01000000005",
         display_name="Declined Customer",
+        password="CorrectHorse1!",
     )
     service = WalletService(db_session)
 
@@ -163,11 +168,13 @@ def test_agent_cash_top_up_is_audited(db_session):
         terminal_code=f"AG-{uuid4().hex[:8]}",
         shop_name="Shop",
         shop_address="1 Market Street",
+        password="CorrectHorse1!",
     )
     customer, _customer_wallet = register_customer(
         db_session,
         phone_number="01000000007",
         display_name="Cash Customer",
+        password="CorrectHorse1!",
     )
     _seed_wallet(db_session, agent_wallet, "500.00")
     service = WalletService(db_session)

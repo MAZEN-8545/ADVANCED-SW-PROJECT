@@ -70,6 +70,7 @@ def _seed_customer(
             session,
             phone_number=phone,
             display_name="API Verify Customer",
+            password="CorrectHorse1!",
         )
         if verification_level is not None:
             customer.verification_level = verification_level
@@ -194,6 +195,7 @@ def test_customer_principal_cannot_upgrade_non_customer_account(api_env, account
                 terminal_code="AG-API-US02",
                 shop_name="Shop",
                 shop_address="1 Market Street",
+                password="CorrectHorse1!",
             )
             expected_level = VerificationLevel.VERIFIED
         else:

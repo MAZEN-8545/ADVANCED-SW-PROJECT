@@ -159,7 +159,7 @@ def test_notifications_migration_exists_and_follows_0012_in_chain():
 
     down_revisions = {info["down_revision"] for info in revisions.values() if info["down_revision"]}
     heads = set(revisions) - down_revisions
-    assert heads == {"0013"}
+    assert heads == {"0016"}
 
 
 def test_alembic_env_registers_notification_models():

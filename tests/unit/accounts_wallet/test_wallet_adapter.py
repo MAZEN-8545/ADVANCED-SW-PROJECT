@@ -21,6 +21,7 @@ def _account_with_wallet(db_session, available: str = "100.00"):
         db_session,
         phone_number="01000000200",
         display_name="Adapter Customer",
+        password="CorrectHorse1!",
     )
     db_session.add(
         LedgerEntry(

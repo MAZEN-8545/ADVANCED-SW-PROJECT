@@ -43,6 +43,8 @@ class BillInquiry(Base):
     customer_identifier: Mapped[str] = mapped_column(String(200))
     fields: Mapped[dict[str, str]] = mapped_column(JSON)
     customer_sets_amount: Mapped[bool]
+    customer_name: Mapped[str | None] = mapped_column(String(200))
+    currency: Mapped[str | None] = mapped_column(String(3))
     amount: Mapped[Decimal] = mapped_column(MONEY)
     fee: Mapped[Decimal] = mapped_column(MONEY)
     commission: Mapped[Decimal] = mapped_column(MONEY)

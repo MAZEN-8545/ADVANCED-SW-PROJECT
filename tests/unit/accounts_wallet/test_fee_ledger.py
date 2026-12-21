@@ -37,6 +37,7 @@ def _seed(session) -> SimpleNamespace:
         session,
         phone_number="01000000001",
         display_name="Mona Hassan",
+        password="CorrectHorse1!",
     )
     agent, agent_wallet = register_agent(
         session,
@@ -45,6 +46,7 @@ def _seed(session) -> SimpleNamespace:
         terminal_code="T-001",
         shop_name="Shop",
         shop_address="Street",
+        password="CorrectHorse1!",
     )
     return SimpleNamespace(
         platform_wallet=platform_wallet,
@@ -118,6 +120,7 @@ class TestFeeIncome:
             db_session,
             phone_number="01000000001",
             display_name="Mona Hassan",
+            password="CorrectHorse1!",
         )
 
         with pytest.raises(WalletNotFoundError, match="platform"):

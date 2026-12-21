@@ -12,6 +12,8 @@ from app.accounts_wallet.adapter import RecipientDirectoryAdapter
 from app.accounts_wallet.api import router as accounts_router
 from app.accounts_wallet.api import wallet_error_handler
 from app.accounts_wallet.errors import WalletError
+from app.admin.api import router as admin_router
+from app.admin.api import support_router as admin_support_router
 from app.biller_catalog.api import catalog_error_handler
 from app.biller_catalog.api import router as catalog_router
 from app.biller_catalog.errors import CatalogError
@@ -158,6 +160,8 @@ def create_app(
     application.add_exception_handler(ReconciliationError, reconciliation_error_handler)
 
     application.include_router(auth_router)
+    application.include_router(admin_router)
+    application.include_router(admin_support_router)
     application.include_router(payment_router)
     application.include_router(accounts_router)
     application.include_router(catalog_router)

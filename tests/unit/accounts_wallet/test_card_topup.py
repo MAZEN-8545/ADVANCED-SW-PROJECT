@@ -68,12 +68,13 @@ def api_env():
     engine.dispose()
 
 
-def _account(testing_session, auth, phone: str = "01300000001", role: str = "customer"):
+def _account(testing_session, auth, phone: str = "01500000001", role: str = "customer"):
     with testing_session() as session:
         account, _ = register_customer(
             session,
             phone_number=phone,
             display_name="Card Customer",
+            password="CorrectHorse1!",
         )
         session.commit()
         account_id = account.id
@@ -259,11 +260,12 @@ def test_agent_role_can_fund_its_own_wallet_by_card(api_env):
     with testing_session() as session:
         agent, _wallet = register_agent(
             session,
-            phone_number="01300000020",
+            phone_number="01500000020",
             display_name="Card Agent",
             terminal_code=f"AG-CARD-{uuid4().hex[:8]}",
             shop_name="Agent Shop",
             shop_address="1 Market Street",
+            password="CorrectHorse1!",
         )
         session.commit()
         agent_id = agent.id
@@ -289,7 +291,7 @@ def test_agent_role_can_fund_its_own_wallet_by_card(api_env):
 
 def test_card_top_up_replay_while_blocked_returns_original(api_env):
     client, testing_session, auth = api_env
-    account_id, token = _account(testing_session, auth, phone="01300000021")
+    account_id, token = _account(testing_session, auth, phone="01500000021")
     first = _post(client, token, key="blocked-replay")
     assert first.status_code == 201
     with testing_session() as session:
@@ -317,7 +319,7 @@ def test_card_top_up_replay_while_blocked_returns_original(api_env):
 
 def test_card_top_up_route_rolls_back_when_audit_write_fails(api_env, monkeypatch):
     client, testing_session, auth = api_env
-    _, token = _account(testing_session, auth, phone="01300000022")
+    _, token = _account(testing_session, auth, phone="01500000022")
 
     def fail_audit(*_args, **_kwargs):
         raise RuntimeError("audit unavailable")
@@ -344,7 +346,7 @@ def test_card_top_up_route_rolls_back_when_audit_write_fails(api_env, monkeypatc
 
 def test_card_top_up_has_no_business_maximum_wallet_balance(api_env):
     client, testing_session, auth = api_env
-    _, token = _account(testing_session, auth, phone="01300000023")
+    _, token = _account(testing_session, auth, phone="01500000023")
 
     first = _post(client, token, _payload(amount="999999999999.99"), key="large-1")
     second = _post(client, token, _payload(amount="500000000000.01"), key="large-2")
@@ -429,8 +431,8 @@ def test_card_top_up_rejects_a_blank_idempotency_key(api_env):
 
 def test_other_accounts_do_not_see_the_credit(api_env):
     client, testing_session, auth = api_env
-    _, token = _account(testing_session, auth, phone="01300000002")
-    _, other_token = _account(testing_session, auth, phone="01300000003")
+    _, token = _account(testing_session, auth, phone="01500000002")
+    _, other_token = _account(testing_session, auth, phone="01500000003")
     assert _post(client, token, key="owner-only").status_code == 201
 
     other_balance = client.get(

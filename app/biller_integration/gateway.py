@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.biller_integration import factory
-from app.biller_integration.base import BillerRequest, BillerResult, BillerStatus
+from app.biller_integration.base import BillerInquiry, BillerRequest, BillerResult, BillerStatus
 from app.biller_integration.callbacks import (
     CALLBACK_SIGNATURE_HEADER,
     verify_callback_signature,
@@ -157,7 +157,7 @@ class BillerGateway:
                 return secret
         return None
 
-    async def inquire(self, service: PayableService) -> Decimal:
+    async def inquire(self, service: PayableService) -> BillerInquiry | Decimal:
         """Dispatch inquiry for the service's biller."""
         adapter = self._adapter(service.biller_code)
         result = await adapter.inquire(service)

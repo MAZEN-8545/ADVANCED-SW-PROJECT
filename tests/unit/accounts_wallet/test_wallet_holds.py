@@ -32,6 +32,7 @@ def test_hold_moves_funds_from_available_to_held(db_session):
         db_session,
         phone_number="01000000002",
         display_name="Hold Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("500.00"))
     service = WalletService(db_session)
@@ -58,6 +59,7 @@ def test_hold_with_insufficient_funds_writes_nothing(db_session):
         db_session,
         phone_number="01000000003",
         display_name="Short Balance Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("100.00"))
     service = WalletService(db_session)
@@ -76,6 +78,7 @@ def test_duplicate_hold_for_same_payment_is_rejected(db_session):
         db_session,
         phone_number="01000000004",
         display_name="Duplicate Hold Customer",
+        password="CorrectHorse1!",
     )
     _seed_available(db_session, wallet, Decimal("500.00"))
     service = WalletService(db_session)

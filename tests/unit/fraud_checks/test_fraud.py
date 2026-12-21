@@ -37,7 +37,12 @@ class Clock:
 
 
 def _customer(session, *, verified=False, phone="01000000001"):
-    account, _ = register_customer(session, phone_number=phone, display_name="Customer")
+    account, _ = register_customer(
+        session,
+        phone_number=phone,
+        display_name="Customer",
+        password="CorrectHorse1!",
+    )
     if verified:
         account.verification_level = VerificationLevel.VERIFIED
     session.flush()
@@ -127,6 +132,7 @@ def test_verified_and_agent_accounts_use_the_higher_limit(db_session):
         terminal_code="T-1",
         shop_name="Shop",
         shop_address="Address",
+        password="CorrectHorse1!",
     )
     service = FraudService(clock=Clock())
     _payment(db_session, verified.id, amount="29000.00")
