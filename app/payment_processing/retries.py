@@ -50,8 +50,9 @@ to the notification throw a worker to make sure the notification reach the custo
 
 
 class PaymentWorker:
-    def __init__(self, service: PaymentService):
+    def __init__(self, service: PaymentService, *, handoff_notifications: bool = True):
         self.service = service
+        self.handoff_notifications = handoff_notifications
 
     def claim_query(self, reference: UUID) -> tuple[UUID, str] | None:
         service = self.service
@@ -208,7 +209,8 @@ class PaymentWorker:
     async def run_once(self) -> None:
         due = await run_in_threadpool(self._due)
         await asyncio.gather(*(self._process(reference, status) for reference, status in due))
-        await run_in_threadpool(self.deliver_notifications)
+        if self.handoff_notifications:
+            await run_in_threadpool(self.deliver_notifications)
 
     async def run(self) -> None:
         while True:

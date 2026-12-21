@@ -113,7 +113,7 @@ def _seed_catalog(sessions):
         )
         catalog.create_service(
             aquaco.id,
-            public_id="aquaco-water",
+            public_id="aquaco-missing",
             name="Water without fee rule",
             identifier_field="meter_number",
             min_amount=Decimal("5.00"),

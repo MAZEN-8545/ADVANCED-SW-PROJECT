@@ -37,10 +37,18 @@ def _percentage_rules(rate: Decimal) -> FeesRules:
 
 
 class TestDefaultConfiguration:
-    def test_loads_the_four_fee_rules(self):
+    def test_loads_category_and_demo_catalog_fee_rules(self):
         strategies = FeesRules.load().strategies()
 
-        assert set(strategies) == {"electricity", "water", "mobile_topup", "internet"}
+        assert set(strategies) == {
+            "electricity",
+            "water",
+            "mobile_topup",
+            "internet",
+            "electroco-prepaid",
+            "aquaco-water",
+            "topupnet-mobile",
+        }
         assert isinstance(strategies["electricity"], FixedFee)
         assert strategies["electricity"].calculate(Decimal("350.00")) == Decimal("2.50")
         assert isinstance(strategies["water"], FixedFee)
@@ -51,6 +59,10 @@ class TestDefaultConfiguration:
         assert isinstance(strategies["internet"], TieredFee)
         assert strategies["internet"].calculate(Decimal("200.00")) == Decimal("2.00")
         assert strategies["internet"].calculate(Decimal("200.01")) == Decimal("4.00")
+        assert strategies["electroco-prepaid"].calculate(Decimal("350.00")) == Decimal("2.50")
+        assert strategies["aquaco-water"].calculate(Decimal("350.00")) == Decimal("2.50")
+        assert strategies["topupnet-mobile"].calculate(Decimal("100.00")) == Decimal("1.50")
+        assert strategies["topupnet-mobile"].calculate(Decimal("10.00")) == Decimal("1.00")
 
     def test_reads_the_commission_rate(self):
         assert FeesRules.load().commission_policy().rate == Decimal("0.40")

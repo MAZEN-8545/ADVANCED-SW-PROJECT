@@ -120,9 +120,17 @@ class RefundRequest(Base):
 # - reason can store the human-readable failure reason returned by the biller adapter
 class NotificationOutbox(Base):
     __tablename__ = "payment_notification_outbox"
+    __table_args__ = (
+        Index("ix_payment_notification_outbox_pending_due", "published_at", "due_at"),
+    )
 
     id: Mapped[UUID] = mapped_column(primary_key=True)
     reference: Mapped[UUID] = mapped_column(ForeignKey("payments.reference"), index=True)
     kind: Mapped[str] = mapped_column(String(40))
     reason: Mapped[str | None] = mapped_column(String(200))
     due_at: Mapped[datetime] = mapped_column(UTC_TIMESTAMP, index=True)
+    publish_token: Mapped[UUID | None] = mapped_column(nullable=True)
+    publish_lease_until: Mapped[datetime | None] = mapped_column(UTC_TIMESTAMP)
+    publish_attempts: Mapped[int] = mapped_column(default=0, server_default="0")
+    last_publish_error: Mapped[str | None] = mapped_column(String(500))
+    published_at: Mapped[datetime | None] = mapped_column(UTC_TIMESTAMP)

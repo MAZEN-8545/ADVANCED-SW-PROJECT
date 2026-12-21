@@ -773,7 +773,7 @@ class WalletService:
             actor_id=actor_id or account_id,
             actor_role=actor_role,
             action="WALLET_TOP_UP_CARD",
-            reason=failure_reason,
+            reason=failure_reason or "simulated card top-up",
             object_type="wallet_top_up",
             object_id=top_up.id,
             details={
@@ -896,6 +896,7 @@ class WalletService:
             actor_id=actor_id or agent.id,
             actor_role=actor_role,
             action="WALLET_TOP_UP_AGENT",
+            reason="agent cash top-up",
             object_type="wallet_top_up",
             object_id=top_up.id,
             details={

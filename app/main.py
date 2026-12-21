@@ -17,6 +17,7 @@ from app.admin.api import support_router as admin_support_router
 from app.biller_catalog.api import catalog_error_handler
 from app.biller_catalog.api import router as catalog_router
 from app.biller_catalog.errors import CatalogError
+from app.broker import BrokerRuntime, BrokerSettings, build_broker_runtime
 from app.fees_commissions.api import router as admin_fees_router
 from app.fees_commissions.service import ConfiguredFeeService
 from app.fraud_checks.api import router as admin_limits_router
@@ -108,6 +109,7 @@ def create_app(
     notification_runtime: NotificationRuntime | None = None,
     fee_config_service: ConfiguredFeeService | None = None,
     fraud_config_service: ConfiguredFraudService | None = None,
+    broker_runtime: BrokerRuntime | None = None,
 ) -> FastAPI:
     resolved_notification_worker = notification_worker
     if resolved_notification_worker is None and notification_runtime is not None:
@@ -116,10 +118,17 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         tasks = []
+        if broker_runtime is None:
+            payment_worker = PaymentWorker(payment_service)
+        else:
+            payment_worker = PaymentWorker(payment_service, handoff_notifications=False)
         if payment_service is not None:
-            tasks.append(asyncio.create_task(PaymentWorker(payment_service).run()))
+            tasks.append(asyncio.create_task(payment_worker.run()))
         if resolved_notification_worker is not None:
             tasks.append(asyncio.create_task(resolved_notification_worker.run()))
+        if broker_runtime is not None:
+            tasks.append(asyncio.create_task(broker_runtime.relay.run()))
+            tasks.append(asyncio.create_task(broker_runtime.consumer.run()))
         try:
             yield
         finally:
@@ -128,6 +137,8 @@ def create_app(
             for task in tasks:
                 with suppress(asyncio.CancelledError):
                     await task
+            if broker_runtime is not None:
+                broker_runtime.close()
 
     application = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=lifespan)
     resolved_auth = auth
@@ -153,6 +164,7 @@ def create_app(
     application.state.reconciliation_service = reconciliation_service
     application.state.fee_config_service = fee_config_service
     application.state.fraud_config_service = fraud_config_service
+    application.state.broker_runtime = broker_runtime
     application.get("/health", tags=["system"])(health)
     application.add_exception_handler(PaymentError, payment_error_handler)
     application.add_exception_handler(WalletError, wallet_error_handler)
@@ -193,6 +205,12 @@ def create_default_app() -> FastAPI:
         billers=ports.billers,
     )
     reconciliation = ReconciliationService(service)
+    broker_settings = BrokerSettings.from_env()
+    broker_runtime = (
+        build_broker_runtime(SessionLocal, notification_runtime.service, broker_settings)
+        if broker_settings.enabled
+        else None
+    )
     return create_app(
         service,
         auth=auth,
@@ -200,6 +218,7 @@ def create_default_app() -> FastAPI:
         reconciliation_service=reconciliation,
         fee_config_service=ports.fees,
         fraud_config_service=ports.fraud,
+        broker_runtime=broker_runtime,
     )
 
 
